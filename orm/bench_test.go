@@ -9,17 +9,31 @@ import (
 	"godjango/testutil"
 )
 
+// benchUser 是基准专用的独立模型，避免与 orm_test 的 User（表 gj_users）互相干扰。
+type benchUser struct {
+	ID        int64          `db:"pk;auto"`
+	Name      string         `db:"unique"`
+	Age       int
+	Email     string         `db:"null"`
+	Meta      map[string]any `db:"json"`
+	Score     float64
+	Active    bool
+	CreatedAt string `db:"column=created_at"`
+}
+
+func (benchUser) TableName() string { return "gj_bench_users" }
+
 // BenchmarkMetaOf 测反射元数据的读取成本（有缓存，应接近零分配）。
 func BenchmarkMetaOf(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_ = orm.MetaOf[User]()
+		_ = orm.MetaOf[benchUser]()
 	}
 }
 
 // BenchmarkJSONMarshal 测模型 JSON 序列化（对应 Django 的 JSONRenderer 成本）。
 func BenchmarkJSONMarshal(b *testing.B) {
-	u := User{ID: 1, Name: "alice", Age: 30, Email: "a@x.io", Meta: map[string]any{"role": "admin"}, Score: 9.5, Active: true}
+	u := benchUser{ID: 1, Name: "alice", Age: 30, Email: "a@x.io", Meta: map[string]any{"role": "admin"}, Score: 9.5, Active: true}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -29,7 +43,7 @@ func BenchmarkJSONMarshal(b *testing.B) {
 	}
 }
 
-// BenchmarkQuerySetFilter 测带过滤条件的查询（连 godjango_test；库不可用时跳过）。
+// BenchmarkQuerySetFilter 测带过滤条件的查询（连 godjango_test）。
 func BenchmarkQuerySetFilter(b *testing.B) {
 	db := testutil.OpenTestDB(b)
 	testutil.MustExec(b, db, `DROP TABLE IF EXISTS gj_bench_users CASCADE`)
@@ -39,7 +53,7 @@ func BenchmarkQuerySetFilter(b *testing.B) {
 		active boolean NOT NULL DEFAULT false, created_at text NOT NULL DEFAULT '')`)
 	ctx := context.Background()
 	for i := 0; i < 10; i++ {
-		u := &User{Name: "b" + string(rune('a'+i)), Age: 20 + i, Active: i%2 == 0}
+		u := &benchUser{Name: "b" + string(rune('a'+i)), Age: 20 + i, Active: i%2 == 0}
 		if err := orm.Create(ctx, db, u); err != nil {
 			b.Fatal(err)
 		}
@@ -47,7 +61,7 @@ func BenchmarkQuerySetFilter(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		items, err := orm.NewQuerySet[User](db).Filter(orm.New("active", "=", true)).OrderBy("-age").Limit(5).All(ctx)
+		items, err := orm.NewQuerySet[benchUser](db).Filter(orm.New("active", "=", true)).OrderBy("-age").Limit(5).All(ctx)
 		if err != nil {
 			b.Fatal(err)
 		}
