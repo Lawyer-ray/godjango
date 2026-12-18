@@ -22,6 +22,9 @@ type QuerySet[T any] struct {
 	forUpd  bool
 	err     error
 	exec    Execer // 若在事务内，用它替代 db.Pool
+	related []string
+	annots  []annotation
+	groupBy []string
 }
 
 // NewQuerySet 构造一个针对模型 T 的 QuerySet。
@@ -46,6 +49,9 @@ func (q *QuerySet[T]) Clone() *QuerySet[T] {
 	c := *q
 	c.conds = append([]Q(nil), q.conds...)
 	c.orders = append([]string(nil), q.orders...)
+	c.related = append([]string(nil), q.related...)
+	c.annots = append([]annotation(nil), q.annots...)
+	c.groupBy = append([]string(nil), q.groupBy...)
 	return &c
 }
 
@@ -170,6 +176,9 @@ func (q *QuerySet[T]) execer() Execer {
 
 // All 执行查询并返回全部结果。
 func (q *QuerySet[T]) All(ctx context.Context) ([]T, error) {
+	if len(q.related) > 0 {
+		return q.allJoined(ctx)
+	}
 	sql, args, err := q.selectSQL()
 	if err != nil {
 		return nil, err
@@ -180,6 +189,32 @@ func (q *QuerySet[T]) All(ctx context.Context) ([]T, error) {
 	}
 	defer rows.Close()
 	return scanRows[T](rows, q.meta)
+}
+
+// allJoined 执行带关联 JOIN 的查询并回填关联字段。
+func (q *QuerySet[T]) allJoined(ctx context.Context) ([]T, error) {
+	rels, err := q.resolveRelations()
+	if err != nil {
+		return nil, err
+	}
+	sql, args, err := q.joinedSelectSQL(rels)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.execer().Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("orm: 关联查询失败: %w", err)
+	}
+	defer rows.Close()
+	var out []T
+	for rows.Next() {
+		var item T
+		if err := scanJoinedRow[T](rows, q.meta, rels, &item); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 // First 返回第一条（按当前排序，默认主键升序）。
