@@ -2,6 +2,7 @@ package orm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -254,14 +255,37 @@ func (q *QuerySet[T]) Count(ctx context.Context) (int64, error) {
 }
 
 // Exists 判断是否存在满足条件的行。
+//
+// 用 SELECT 1 ... LIMIT 1 而不是 Count()（Count 明确忽略 limit，会全表 COUNT）。
 func (q *QuerySet[T]) Exists(ctx context.Context) (bool, error) {
-	n, err := q.Limit(1).Count(ctx)
-	return n > 0, err
+	if q.err != nil {
+		return false, q.err
+	}
+	var args []any
+	where, err := q.whereClause(&args)
+	if err != nil {
+		return false, err
+	}
+	sql := fmt.Sprintf("SELECT 1 FROM %s AS %s%s LIMIT 1", quoteIdent(q.meta.Table), quoteIdent("t"), where)
+	var one int
+	err = q.execer().QueryRow(ctx, sql, args...).Scan(&one)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("orm: Exists 失败: %w", err)
+	}
+	return true, nil
 }
 
 // Get 返回唯一一行；0 行返回 ErrNotFound，多行返回 ErrMultipleObjects。
+//
+// 注意：即使调用方设了 Limit(1)，Get 也会吃掉 limit 取全量再判多行——
+// 否则 .Limit(1).Get() 对多行数据会静默返回第一行，与 Get 的语义矛盾。
 func (q *QuerySet[T]) Get(ctx context.Context) (*T, error) {
-	items, err := q.All(ctx)
+	c := q.Clone()
+	c.limit = 0
+	items, err := c.All(ctx)
 	if err != nil {
 		return nil, err
 	}
