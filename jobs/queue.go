@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -37,6 +38,25 @@ type Queue struct {
 	schedules    []scheduleSpec
 	backoffBase  time.Duration
 	pollInterval time.Duration
+	logger       *log.Logger
+}
+
+// SetLogger 替换调度/执行时的错误日志输出；nil 表示退回 log.Default()。
+func (q *Queue) SetLogger(l *log.Logger) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.logger = l
+}
+
+// logf 输出一条错误日志（不影响主流程；未设 logger 时用标准库默认）。
+func (q *Queue) logf(format string, args ...any) {
+	q.mu.RLock()
+	l := q.logger
+	q.mu.RUnlock()
+	if l == nil {
+		l = log.Default()
+	}
+	l.Printf(format, args...)
 }
 
 // New 基于给定数据库创建队列；默认退避基数 100ms、轮询间隔 100ms。
