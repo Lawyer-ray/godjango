@@ -23,6 +23,7 @@ const listTemplate = `{{define "list"}}<!doctype html>
 </tr></thead>
 <tbody>
 {{range .Rows}}<tr>
+<td>{{.PK}}</td>
 {{range .Cells}}<td>{{.}}</td>{{end}}
 <td><a href="{{$.Base}}{{.PK}}/change/">编辑</a>
 <form method="post" action="{{$.Base}}{{.PK}}/delete/" style="display:inline"><button type="submit">删除</button></form></td>
