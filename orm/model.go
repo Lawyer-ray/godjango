@@ -106,17 +106,16 @@ func deleteModel(ctx context.Context, e Execer, m *Meta, pk any) (bool, error) {
 }
 
 // fieldToDB 把 Go 字段值转为数据库参数值。
+//
+// 约定：Nullable 字段的「零值 → SQL NULL」（包括 nil map / nil slice / nil 指针）；
+// 这条约定对 KindJSON 同样适用——`db:"json;null"` 的 nil map 必须存 SQL NULL
+// 而不是 JSON 的 `null` 字面量，否则 `WHERE col IS NULL` 查不到。
 func fieldToDB(f *Field, fv reflect.Value) (any, error) {
+	if f.Nullable && fv.IsZero() {
+		return nil, nil
+	}
 	if f.Kind == KindJSON {
 		return jsonValue(fv.Interface())
-	}
-	if f.Nullable {
-		// 可空字段用指针承载 NULL：除 time.Time 等值类型外，零值也为 NULL 不友好，
-		// 因此约定：可空字段生效条件是「零值 → NULL」。
-		if fv.IsZero() {
-			return nil, nil
-		}
-		return fv.Interface(), nil
 	}
 	return fv.Interface(), nil
 }

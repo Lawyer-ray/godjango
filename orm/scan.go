@@ -85,16 +85,24 @@ func scanRows[T any](rows pgx.Rows, m *Meta) ([]T, error) {
 	return out, rows.Err()
 }
 
-// jsonValue 把字段值转成可存 JSONB 的值（指针解引用）。
+// jsonValue 把字段值转成可存 JSONB 的值。
+//
+// 关键点：pgx 的 JSONCodec 对 Go string/[]byte 是原样写入（不转义），
+// 所以不能直接把字符串丢给 JSONB 列——必须经 json.Marshal 统一处理，
+// 否则 `*string` 字段写 `abc` 会报 22P02（非法 JSON），写 `{"a":1}` 则会
+// 得到非字符串值。指针只负责判 nil（nil → SQL NULL），其余一律 marshal。
 func jsonValue(v any) (any, error) {
 	rv := reflect.ValueOf(v)
-	if rv.Kind() == reflect.Ptr {
+	for rv.IsValid() && rv.Kind() == reflect.Ptr {
 		if rv.IsNil() {
 			return nil, nil
 		}
-		return rv.Elem().Interface(), nil
+		rv = rv.Elem()
 	}
-	b, err := json.Marshal(v)
+	if !rv.IsValid() {
+		return nil, nil
+	}
+	b, err := json.Marshal(rv.Interface())
 	if err != nil {
 		return nil, fmt.Errorf("orm: JSON 序列化失败: %w", err)
 	}

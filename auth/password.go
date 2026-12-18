@@ -33,7 +33,17 @@ func HashPassword(password string) (string, error) {
 		base64.RawStdEncoding.EncodeToString(key)), nil
 }
 
+// 散列参数的安全边界：这些值来自待校验的编码串（可能不可信），
+// 不设限会让 t=0/p=0 在 argon2.IDKey 里 panic，或 m 过大直接 OOM，
+// 也会让空散列（want 长度为 0）被 ConstantTimeCompare([],[])==1 误判为「通过」。
+const (
+	minHashLen  = 16         // 散列字节数下限（argon2 输出至少 16 字节）
+	minSaltLen  = 8          // salt 字节数下限
+	maxArgonMem = 256 * 1024 // 内存上限 256 MiB
+)
+
 // VerifyPassword 校验口令与编码串是否匹配（常量时间比较）。
+// 格式不合法、参数越界或散列为空时返回 (false, error)，绝不视为通过。
 func VerifyPassword(password, encoded string) (bool, error) {
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[0] != "argon2id" {
@@ -44,13 +54,19 @@ func VerifyPassword(password, encoded string) (bool, error) {
 	if _, err := fmt.Sscanf(strings.Join(parts[1:4], " "), "%d %d %d", &t, &m, &p); err != nil {
 		return false, fmt.Errorf("auth: 口令散列参数解析失败: %w", err)
 	}
+	if t < 1 || p < 1 || m < 8 || m > maxArgonMem {
+		return false, fmt.Errorf("auth: 口令散列参数越界（t=%d m=%d p=%d）", t, m, p)
+	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil {
-		return false, fmt.Errorf("auth: salt 解码失败: %w", err)
+	if err != nil || len(salt) < minSaltLen {
+		return false, fmt.Errorf("auth: salt 解码失败或过短")
 	}
 	want, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil {
-		return false, fmt.Errorf("auth: 散列解码失败: %w", err)
+	if err != nil || len(want) < minHashLen {
+		return false, fmt.Errorf("auth: 散列解码失败或过短")
+	}
+	if len(want) > 255 {
+		return false, fmt.Errorf("auth: 散列长度越界")
 	}
 	got := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
