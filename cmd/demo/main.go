@@ -425,20 +425,37 @@ func main() {
 
 	sseSrv := httptest.NewServer(br.Handler(sse.Options{Heartbeat: 50 * time.Millisecond}))
 	defer sseSrv.Close()
-	// 先发一个事件，再读流（避免等心跳）
-	br.Publish(sse.Event{Name: "ping", Data: []byte("ok")})
+	// 注意顺序：Broker 不缓存历史事件，必须先建立流（handler 写入 retry 帧并 flush 后
+	// Do 才返回），再 Publish，否则事件会对尚未订阅的客户端丢失（之前的 demo 就错在这里）。
 	sreq, _ := http.NewRequestWithContext(ctx, http.MethodGet, sseSrv.URL, nil)
 	sresp, err := http.DefaultClient.Do(sreq)
 	if err != nil {
 		fail("SSE 连接失败: %v", err)
 	}
+	// 连接建立后 handler 已订阅，此时再发事件。
+	br.Publish(sse.Event{Name: "ping", Data: []byte("ok")})
 	sc := bufio.NewScanner(sresp.Body)
 	var lines []string
-	for sc.Scan() && len(lines) < 6 {
-		lines = append(lines, sc.Text())
+	sawRetry, sawEvent := false, false
+	for sc.Scan() && len(lines) < 30 {
+		line := sc.Text()
+		lines = append(lines, line)
+		switch {
+		case strings.HasPrefix(line, "retry:"):
+			sawRetry = true
+		case line == "event: ping":
+			sawEvent = true
+		case line == "data: ok" && sawEvent:
+			sresp.Body.Close()
+			goto doneSSE
+		}
 	}
 	sresp.Body.Close()
-	ok("SSE 流首几行=%q（应含 event/data 或 retry）", lines)
+doneSSE:
+	if !sawRetry || !sawEvent {
+		fail("SSE 流应包含 retry 帧与 event: ping，实际: %q", lines)
+	}
+	ok("SSE 流已收到 retry 帧与 event: ping / data: ok（首几行=%q）", lines)
 
 	// ───────────────────────── 9. 清理与总结 ─────────────────────────
 	section(9, "清理")
