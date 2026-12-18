@@ -17,11 +17,23 @@ go vet ./...
 go test -race ./...
 go test -coverprofile=coverage.txt ./... && go tool cover -func=coverage.txt | tail -n 20
 go test -bench=. -benchmem -run=^$ ./...
-go run ./cmd/demo            # ORM 增删改查演示（连 godjango_test）
+go run ./cmd/demo            # 一条命令全栈演示（ORM/迁移/signals/auth/admin/jobs/SSE，连 godjango_test）
 go run ./scripts/ssebench -n 1000   # SSE 1000 并发压测
 ```
 
 `make` 目标：`build` / `vet` / `test` / `race` / `cover` / `bench` / `demo`。
+
+`cmd/demo` 是 Success criteria 3 的一键验收：依次演示模型元数据、迁移 `diff → migrate → rollback → 幂等`、
+QuerySet（filter/exclude/Q/排序/分页/聚合/annotate/select_related/prefetch/事务/行锁/JSONB）、signals、
+auth（argon2id + session + 权限中间件）、admin（列表/搜索/新建/编辑/删除）、jobs（唯一键 + RunOnce）、
+SSE（Broker + 标准 Handler + 读流首帧），最后自动清理演示表。
+
+## 目前实测数据
+
+- `go test -race -count=1 ./...`：7 个测试包全绿
+- 覆盖率合计 73.2%（核心包 77.8% / 92.4% / 77.8% / 84.4% / 72.9% / 94.9% / 88.8%，均 ≥ 70%）
+- SSE `go run ./scripts/ssebench -n 1000`：`connections=1000 errors=0 p50_ms=136.09 p95_ms=194.10 p99_ms=215.31`
+- 基准与覆盖率明细见 `docs/BENCH.md`；架构与设计决策见 `docs/DESIGN.md`
 
 ## 与 Django 能力对照表
 
