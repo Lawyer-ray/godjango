@@ -171,28 +171,61 @@ func uniqueConstraintName(table, column string) string {
 	return table + "_" + column + "_key"
 }
 
-// canonicalType 把类型别名收敛成快照使用的规范名，避免 bigserial/bigint 这类
-// 表示差异被误判成需要改类型。
+// canonicalType 只收敛「真正等价」的类型别名，保留整型宽度与长度/精度修饰。
+//
+// 为什么不能宽泛折叠：此前把 int2/int4/int8/serial 全折成 bigint、把
+// varchar(n)/char(n)/text 全折成 text 并丢弃 (n)，导致 DB 列从 integer 改到
+// bigint、varchar(50) 改到 text、numeric(10,2) 改到 numeric(18,2) 都不会产出 Op——
+// 真实变更被静默漏掉。
+//
+// 仍然等价、必须收敛的：bigserial/serial8 → bigint（模型快照的 Auto 列写 bigserial，
+// DB 快照读回的是 bigint + nextval 默认值，不收敛会误报改类型）；
+// bool→boolean、float8→double precision、timestamp with time zone→timestamptz
+// 这类 PG 内部别名。
 func canonicalType(t string) string {
 	s := strings.ToLower(strings.TrimSpace(t))
+	name, suffix := s, ""
 	if i := strings.IndexByte(s, '('); i >= 0 {
-		s = strings.TrimSpace(s[:i]) // 去掉 varchar(255) 之类的修饰
+		name = strings.TrimSpace(s[:i])
+		suffix = strings.TrimSpace(s[i:]) // 长度/精度原样保留，如 (50) / (10,2)
 	}
-	switch s {
-	case "bigserial", "serial8", "serial", "serial4", "integer", "int", "int4", "smallint", "int2", "smallserial":
+	switch name {
+	case "bigserial", "serial8", "int8":
 		return "bigint"
-	case "character varying", "varchar", "character", "char", "text":
-		return "text"
-	case "double precision", "float8", "real", "float4":
-		return "double precision"
-	case "bool", "boolean":
-		return "boolean"
-	case "timestamp with time zone", "timestamptz":
-		return "timestamptz"
-	case "json", "jsonb":
-		return "jsonb"
+	case "integer", "int4", "int":
+		return "integer" + suffix
+	case "smallint", "int2", "smallserial", "serial2":
+		return "smallint" + suffix
+	case "serial", "serial4":
+		return "integer" + suffix
+	case "character varying", "varchar":
+		if suffix == "" {
+			return "text" // 无长度修饰的 varchar 在 PG 里等价于 text
+		}
+		return "varchar" + suffix
+	case "character", "char":
+		if suffix == "" {
+			return "char(1)" // PG 的 char 无长度修饰时默认 char(1)
+		}
+		return "char" + suffix
+	case "double precision", "float8":
+		return "double precision" + suffix
+	case "real", "float4":
+		return "real" + suffix
+	case "time with time zone":
+		return "timetz" + suffix
+	case "time without time zone":
+		return "time" + suffix
+	case "bool":
+		return "boolean" + suffix
+	case "timestamp with time zone":
+		return "timestamptz" + suffix
+	case "timestamp without time zone":
+		return "timestamp" + suffix
+	case "numeric", "decimal":
+		return "numeric" + suffix
 	}
-	return s
+	return name + suffix
 }
 
 // sortedTableNames 返回两个快照里出现过的所有表名（升序、去重）。
