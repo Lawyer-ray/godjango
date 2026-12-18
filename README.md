@@ -28,12 +28,14 @@ QuerySet（filter/exclude/Q/排序/分页/聚合/annotate/select_related/prefetc
 auth（argon2id + session + 权限中间件）、admin（列表/搜索/新建/编辑/删除）、jobs（唯一键 + RunOnce）、
 SSE（Broker + 标准 Handler + 读流首帧），最后自动清理演示表。
 
-## 目前实测数据
+## 目前实测数据（2026-12-19 复核修复后，详见 docs/BENCH.md）
 
 - `go test -race -count=1 ./...`：7 个测试包全绿
-- 覆盖率合计 73.2%（核心包 77.8% / 92.4% / 77.8% / 84.4% / 72.9% / 94.9% / 88.8%，均 ≥ 70%）
-- SSE `go run ./scripts/ssebench -n 1000`：`connections=1000 errors=0 p50_ms=136.09 p95_ms=194.10 p99_ms=215.31`
+- 核心 7 包覆盖率合计 **76.9%**（admin 77.8% / auth 91.0% / jobs 74.2% / migrations 80.8% / orm 72.2% / signals 94.9% / sse 86.7%，均 ≥ 70%）
+- SSE `go run ./scripts/ssebench -n 1000`：`connections=1000 errors=0 p50_ms=126.38 p95_ms=178.10 p99_ms=184.45`
+  （`-publish` 模式：p50 81.63 / p95 107.27 / p99 121.31）
 - 基准与覆盖率明细见 `docs/BENCH.md`；架构与设计决策见 `docs/DESIGN.md`
+- 3 份独立复核报告与修复清单见 `docs/agents/review-*.md`、`docs/agents/final-verify.md`
 
 ## 与 Django 能力对照表
 
