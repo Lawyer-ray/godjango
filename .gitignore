@@ -1,0 +1,18 @@
+# 构建产物
+/bin/
+*.exe
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# 本地环境
+.env
+*.local
+
+# IDE
+.idea/
+.vscode/
+
+# 临时目录（压测/基准输出）
+/tmp/
