@@ -122,8 +122,22 @@ func (q *Queue) Enqueue(ctx context.Context, task string, payload any, opts ...E
 		uniqueKey = &k
 	}
 
-	// 唯一键冲突时 ON CONFLICT DO NOTHING 不返回行，此时再查已存在的 id。
 	var id int64
+	if uniqueKey == nil {
+		// 无唯一键的任务不需要 ON CONFLICT：写上它反而会在索引未建（未跑 EnsureTable）
+		// 时报 42P10，连普通 Enqueue 一起挂。
+		err := q.db.Pool.QueryRow(ctx, `
+			INSERT INTO gj_jobs (task, payload, run_at, max_attempts)
+			VALUES ($1, $2::jsonb, COALESCE($3, now()), $4)
+			RETURNING id`,
+			task, payloadJSON, runAt, o.maxAttempts).Scan(&id)
+		if err != nil {
+			return 0, false, fmt.Errorf("jobs: 入队失败: %w", err)
+		}
+		return id, true, nil
+	}
+
+	// 唯一键冲突时 ON CONFLICT DO NOTHING 不返回行，此时再查已存在的 id。
 	err := q.db.Pool.QueryRow(ctx, `
 		INSERT INTO gj_jobs (task, payload, run_at, max_attempts, unique_key)
 		VALUES ($1, $2::jsonb, COALESCE($3, now()), $4, $5)
@@ -137,10 +151,7 @@ func (q *Queue) Enqueue(ctx context.Context, task string, payload any, opts ...E
 		return 0, false, fmt.Errorf("jobs: 入队失败: %w", err)
 	}
 
-	// 走到这里只可能是唯一键冲突（无 unique_key 的插入不会被 DO NOTHING 丢弃）。
-	if uniqueKey == nil {
-		return 0, false, errors.New("jobs: 入队未返回 id")
-	}
+	// 走到这里只可能是唯一键冲突。
 	if err := q.db.Pool.QueryRow(ctx,
 		`SELECT id FROM gj_jobs WHERE unique_key = $1`, *uniqueKey).Scan(&id); err != nil {
 		return 0, false, fmt.Errorf("jobs: 查询唯一键已存在任务失败: %w", err)
@@ -167,20 +178,29 @@ func (q *Queue) RunOnce(ctx context.Context) (bool, error) {
 	// handler 在事务外执行：避免长事务一直持有行锁与连接，
 	// 也让 handler 自己的数据库操作（可能就用同一个连接池）不被事务阻塞。
 	herr := q.execHandler(ctx, j)
+	// 回写用 WithoutCancel + 超时：优雅退出时 ctx 会在 handler 内被取消，
+	// 若直接复用已取消的 ctx，markDone/markFailed 必定失败、任务永久卡在 running。
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if herr != nil {
-		if err := q.markFailed(ctx, j, herr); err != nil {
+		if err := q.markFailed(writeCtx, j, herr); err != nil {
 			return true, err
 		}
 		return true, nil
 	}
-	if err := q.markDone(ctx, j); err != nil {
+	if err := q.markDone(writeCtx, j); err != nil {
 		return true, err
 	}
 	return true, nil
 }
 
+// staleLease 是 running 任务的租约上限：超过这么久没有完成（worker 崩溃/被杀）
+// 的任务会被重新领取，避免永久卡在 running。
+const staleLease = 5 * time.Minute
+
 // claim 在一个事务里用 FOR UPDATE SKIP LOCKED 领取一条到期任务并置为 running。
-// SKIP LOCKED 保证多个 worker 并发领取时不会拿到同一条任务。
+// SKIP LOCKED 保证多个 worker 并发领取时不会拿到同一条任务；
+// 同时回收超过租约仍未完成的 running 任务（worker 崩溃后的自救）。
 func (q *Queue) claim(ctx context.Context) (*job, bool, error) {
 	var j job
 	found := false
@@ -188,10 +208,12 @@ func (q *Queue) claim(ctx context.Context) (*job, bool, error) {
 		err := tx.QueryRow(ctx, `
 			SELECT id, task, payload, attempts, max_attempts
 			FROM gj_jobs
-			WHERE status = 'pending' AND run_at <= now()
+			WHERE (status = 'pending' AND run_at <= now())
+			   OR (status = 'running' AND locked_at IS NOT NULL
+			       AND locked_at < now() - ($1::double precision * interval '1 second'))
 			ORDER BY id
 			FOR UPDATE SKIP LOCKED
-			LIMIT 1`).Scan(&j.id, &j.task, &j.payload, &j.attempts, &j.maxAttempts)
+			LIMIT 1`, staleLease.Seconds()).Scan(&j.id, &j.task, &j.payload, &j.attempts, &j.maxAttempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -200,7 +222,7 @@ func (q *Queue) claim(ctx context.Context) (*job, bool, error) {
 		}
 		found = true
 		if _, err := tx.Exec(ctx,
-			`UPDATE gj_jobs SET status = 'running', updated_at = now() WHERE id = $1`, j.id); err != nil {
+			`UPDATE gj_jobs SET status = 'running', locked_at = now(), updated_at = now() WHERE id = $1`, j.id); err != nil {
 			return fmt.Errorf("jobs: 置 running 失败: %w", err)
 		}
 		return nil
