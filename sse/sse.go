@@ -43,6 +43,8 @@ type Broker struct {
 	mu     sync.Mutex
 	subs   map[*subscriber]struct{}
 	closed bool
+	// drops 记录因订阅者缓冲满而被丢弃的事件数（慢消费者策略的观测量）。
+	drops uint64
 }
 
 // NewBroker 创建一个可用的 Broker。
@@ -89,8 +91,16 @@ func (b *Broker) Publish(ev Event) {
 		case sub.events <- ev:
 		default:
 			// 缓冲已满：按丢弃策略处理，保持 Publish 非阻塞。
+			b.drops++
 		}
 	}
+}
+
+// Drops 返回因慢消费者而丢弃的事件总数（诊断用）。
+func (b *Broker) Drops() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.drops
 }
 
 // SubscriberCount 返回当前订阅者数量。
@@ -197,22 +207,29 @@ func (b *Broker) Handler(opts Options) http.Handler {
 	})
 }
 
+// singleLine 剔除 CR/LF 等控制换行：SSE 帧是行协议，Name/ID 里插换行会把
+// 事件伪造或拆坏（PublishHandler 的输入来自 HTTP 请求体，不可信）。
+func singleLine(s string) string {
+	r := strings.NewReplacer("\r", " ", "\n", " ")
+	return r.Replace(s)
+}
+
 // formatEvent 把 Event 编码成 SSE 帧；多行 Data 会拆成多个 data: 字段。
 func formatEvent(ev Event) string {
 	var sb strings.Builder
 	if ev.ID != "" {
 		sb.WriteString("id: ")
-		sb.WriteString(ev.ID)
+		sb.WriteString(singleLine(ev.ID))
 		sb.WriteByte('\n')
 	}
 	if ev.Name != "" {
 		sb.WriteString("event: ")
-		sb.WriteString(ev.Name)
+		sb.WriteString(singleLine(ev.Name))
 		sb.WriteByte('\n')
 	}
 	for _, line := range strings.Split(string(ev.Data), "\n") {
 		sb.WriteString("data: ")
-		sb.WriteString(line)
+		sb.WriteString(strings.TrimSuffix(line, "\r"))
 		sb.WriteByte('\n')
 	}
 	sb.WriteByte('\n')
@@ -220,6 +237,7 @@ func formatEvent(ev Event) string {
 }
 
 // PublishHandler 接收 POST JSON {"name": "...", "data": "..."}，转成 Event 广播并返回 202。
+// 请求体上限 1 MiB，防止恶意超大 payload 占满内存。
 func (b *Broker) PublishHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -227,6 +245,7 @@ func (b *Broker) PublishHandler() http.Handler {
 			http.Error(w, "sse: 只支持 POST", http.StatusMethodNotAllowed)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var payload struct {
 			Name string `json:"name"`
 			Data string `json:"data"`
