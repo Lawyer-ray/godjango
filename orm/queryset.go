@@ -1,0 +1,328 @@
+package orm
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// QuerySet 是惰性的、不可变的查询构造器（对齐 Django QuerySet 语义）。
+// 每次 Filter/OrderBy/Limit 都返回克隆，原对象不受影响。
+type QuerySet[T any] struct {
+	db      *DB
+	meta    *Meta
+	table   string
+	conds   []Q
+	orders  []string
+	limit   int
+	offset  int
+	forUpd  bool
+	err     error
+	exec    Execer // 若在事务内，用它替代 db.Pool
+}
+
+// NewQuerySet 构造一个针对模型 T 的 QuerySet。
+func NewQuerySet[T any](db *DB) *QuerySet[T] {
+	m, err := MetaOfType(reflect.TypeOf((*T)(nil)).Elem())
+	if err != nil {
+		return &QuerySet[T]{db: db, err: err}
+	}
+	db.Register(m)
+	return &QuerySet[T]{db: db, meta: m, table: m.Table}
+}
+
+// WithExec 返回绑定了指定 Execer（通常是事务 tx）的克隆；用于在事务中执行查询。
+func (q *QuerySet[T]) WithExec(e Execer) *QuerySet[T] {
+	c := q.Clone()
+	c.exec = e
+	return c
+}
+
+// Clone 深拷贝一份。
+func (q *QuerySet[T]) Clone() *QuerySet[T] {
+	c := *q
+	c.conds = append([]Q(nil), q.conds...)
+	c.orders = append([]string(nil), q.orders...)
+	return &c
+}
+
+// Filter 追加 AND 条件（支持传入 Q 或 field/op/value 三元组以 New 生成）。
+func (q *QuerySet[T]) Filter(cond Q) *QuerySet[T] {
+	c := q.Clone()
+	c.conds = append(c.conds, cond)
+	return c
+}
+
+// Exclude 追加一个取反条件。
+func (q *QuerySet[T]) Exclude(cond Q) *QuerySet[T] {
+	c := q.Clone()
+	c.conds = append(c.conds, cond.Not())
+	return c
+}
+
+// OrderBy 追加排序；前缀 "-" 表示降序，字段可用 Go 名或列名。
+func (q *QuerySet[T]) OrderBy(fields ...string) *QuerySet[T] {
+	c := q.Clone()
+	for _, f := range fields {
+		c.orders = append(c.orders, f)
+	}
+	return c
+}
+
+// Limit 设置行数上限。
+func (q *QuerySet[T]) Limit(n int) *QuerySet[T] {
+	c := q.Clone()
+	c.limit = n
+	return c
+}
+
+// Offset 设置起始偏移。
+func (q *QuerySet[T]) Offset(n int) *QuerySet[T] {
+	c := q.Clone()
+	c.offset = n
+	return c
+}
+
+// SelectForUpdate 让本次查询在事务内加行锁。
+func (q *QuerySet[T]) SelectForUpdate() *QuerySet[T] {
+	c := q.Clone()
+	c.forUpd = true
+	return c
+}
+
+// whereClause 编译全部条件，返回 SQL 片段与参数。
+func (q *QuerySet[T]) whereClause(args *[]any) (string, error) {
+	if len(q.conds) == 0 {
+		return "", nil
+	}
+	parts := make([]string, 0, len(q.conds))
+	for _, cond := range q.conds {
+		s, err := compileQ(cond, q.meta, args)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, "("+s+")")
+	}
+	return " WHERE " + strings.Join(parts, " AND "), nil
+}
+
+// orderClause 编译 ORDER BY。
+func (q *QuerySet[T]) orderClause() (string, error) {
+	if len(q.orders) == 0 {
+		return "", nil
+	}
+	parts := make([]string, 0, len(q.orders))
+	for _, o := range q.orders {
+		desc := strings.HasPrefix(o, "-")
+		name := strings.TrimPrefix(o, "-")
+		f := q.meta.LookupField(name)
+		if f == nil {
+			return "", fmt.Errorf("orm: 排序字段 %q 不存在（表 %s）", name, q.meta.Table)
+		}
+		dir := "ASC"
+		if desc {
+			dir = "DESC"
+		}
+		parts = append(parts, aliasCol("t", f.Column)+" "+dir)
+	}
+	return " ORDER BY " + strings.Join(parts, ", "), nil
+}
+
+// selectSQL 拼出完整 SELECT 语句与参数。
+func (q *QuerySet[T]) selectSQL() (string, []any, error) {
+	if q.err != nil {
+		return "", nil, q.err
+	}
+	var args []any
+	where, err := q.whereClause(&args)
+	if err != nil {
+		return "", nil, err
+	}
+	order, err := q.orderClause()
+	if err != nil {
+		return "", nil, err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "SELECT %s FROM %s AS %s", selectColumns(q.meta), quoteIdent(q.meta.Table), quoteIdent("t"))
+	b.WriteString(where)
+	b.WriteString(order)
+	if q.limit > 0 {
+		fmt.Fprintf(&b, " LIMIT %d", q.limit)
+	}
+	if q.offset > 0 {
+		fmt.Fprintf(&b, " OFFSET %d", q.offset)
+	}
+	if q.forUpd {
+		b.WriteString(" FOR UPDATE")
+	}
+	return b.String(), args, nil
+}
+
+func (q *QuerySet[T]) execer() Execer {
+	if q.exec != nil {
+		return q.exec
+	}
+	return q.db.Pool
+}
+
+// All 执行查询并返回全部结果。
+func (q *QuerySet[T]) All(ctx context.Context) ([]T, error) {
+	sql, args, err := q.selectSQL()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.execer().Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("orm: 查询失败: %w", err)
+	}
+	defer rows.Close()
+	return scanRows[T](rows, q.meta)
+}
+
+// First 返回第一条（按当前排序，默认主键升序）。
+func (q *QuerySet[T]) First(ctx context.Context) (*T, error) {
+	c := q
+	if len(c.orders) == 0 && c.meta.PK != nil {
+		c = c.OrderBy(c.meta.PK.Column)
+	}
+	c = c.Limit(1)
+	items, err := c.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	return &items[0], nil
+}
+
+// Count 返回满足条件的行数（忽略 limit/offset/order）。
+func (q *QuerySet[T]) Count(ctx context.Context) (int64, error) {
+	if q.err != nil {
+		return 0, q.err
+	}
+	var args []any
+	where, err := q.whereClause(&args)
+	if err != nil {
+		return 0, err
+	}
+	sql := fmt.Sprintf("SELECT COUNT(*) FROM %s AS %s%s", quoteIdent(q.meta.Table), quoteIdent("t"), where)
+	var n int64
+	if err := q.execer().QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("orm: Count 失败: %w", err)
+	}
+	return n, nil
+}
+
+// Exists 判断是否存在满足条件的行。
+func (q *QuerySet[T]) Exists(ctx context.Context) (bool, error) {
+	n, err := q.Limit(1).Count(ctx)
+	return n > 0, err
+}
+
+// Get 返回唯一一行；0 行返回 ErrNotFound，多行返回 ErrMultipleObjects。
+func (q *QuerySet[T]) Get(ctx context.Context) (*T, error) {
+	items, err := q.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	switch len(items) {
+	case 0:
+		return nil, ErrNotFound
+	case 1:
+		return &items[0], nil
+	default:
+		return nil, ErrMultipleObjects
+	}
+}
+
+// Aggregate 计算聚合表达式，如 {"total": "SUM(amount)", "n": "COUNT(*)"}。
+// 结果列按 key 顺序用 Scan 到 *AggregateResult。
+func (q *QuerySet[T]) Aggregate(ctx context.Context, exprs map[string]string) (*AggregateResult, error) {
+	if q.err != nil {
+		return nil, q.err
+	}
+	var args []any
+	where, err := q.whereClause(&args)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(exprs))
+	parts := make([]string, 0, len(exprs))
+	for k, expr := range exprs {
+		keys = append(keys, k)
+		parts = append(parts, expr+" AS "+quoteIdent(k))
+	}
+	sql := fmt.Sprintf("SELECT %s FROM %s AS %s%s", strings.Join(parts, ", "), quoteIdent(q.meta.Table), quoteIdent("t"), where)
+	res := &AggregateResult{values: map[string]any{}}
+	row := q.execer().QueryRow(ctx, sql, args...)
+	dests := make([]any, len(keys))
+	for i := range keys {
+		dests[i] = new(any)
+	}
+	if err := row.Scan(dests...); err != nil {
+		if err == pgx.ErrNoRows {
+			return res, nil
+		}
+		return nil, fmt.Errorf("orm: Aggregate 失败: %w", err)
+	}
+	for i, k := range keys {
+		res.values[k] = *dests[i].(*any)
+	}
+	return res, nil
+}
+
+// AggregateResult 保存聚合查询结果。
+type AggregateResult struct {
+	values map[string]any
+}
+
+// Get 取聚合值。
+func (r *AggregateResult) Get(key string) any { return r.values[key] }
+
+// Int64 取整数值。
+func (r *AggregateResult) Int64(key string) int64 {
+	v, ok := r.values[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int32:
+		return int64(n)
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	case interface{ Int64Value() (int64, error) }:
+		iv, err := n.Int64Value()
+		if err == nil {
+			return iv
+		}
+	}
+	return 0
+}
+
+// Float64 取浮点值。
+func (r *AggregateResult) Float64(key string) float64 {
+	v, ok := r.values[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int64:
+		return float64(n)
+	case interface{ Float64Value() (float64, error) }:
+		fv, err := n.Float64Value()
+		if err == nil {
+			return fv
+		}
+	}
+	return 0
+}
