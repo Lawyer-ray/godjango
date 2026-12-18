@@ -58,16 +58,19 @@ func (q *QuerySet[T]) resolveRelations() ([]joinedRel, error) {
 		if err != nil {
 			return nil, err
 		}
+		// 外键字段的确定顺序很关键：当同一张表有多个外键（如 AuthorID / EditorID
+		// 都指向 users）时，先按「<关联字段名>ID」精确匹配，再回退到 FKTable，
+		// 否则 SelectRelated("Author") 可能静默拿到 EditorID 的数据。
 		var fk *Field
-		for _, f := range q.meta.Fields {
-			if f.Kind == KindFK && f.FKTable == rm.Table {
-				fk = f
-				break
-			}
+		if f := q.meta.FieldByGoName(name + "ID"); f != nil && f.Kind == KindFK {
+			fk = f
 		}
 		if fk == nil {
-			if f := q.meta.FieldByGoName(name + "ID"); f != nil {
-				fk = f
+			for _, f := range q.meta.Fields {
+				if f.Kind == KindFK && f.FKTable == rm.Table {
+					fk = f
+					break
+				}
 			}
 		}
 		if fk == nil {
