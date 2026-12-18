@@ -11,8 +11,8 @@ import (
 )
 
 type User struct {
-	ID        int64          `db:"pk;auto"`
-	Name      string         `db:"unique"`
+	ID        int64  `db:"pk;auto"`
+	Name      string `db:"unique"`
 	Age       int
 	Email     string         `db:"null"`
 	Meta      map[string]any `db:"json"`
@@ -24,7 +24,7 @@ type User struct {
 func (User) TableName() string { return "gj_users" }
 
 type Post struct {
-	ID       int64  `db:"pk;auto"`
+	ID       int64 `db:"pk;auto"`
 	Title    string
 	AuthorID int64 `db:"fk=gj_users.id"`
 	Views    int
@@ -233,6 +233,45 @@ func TestAggregate(t *testing.T) {
 	}
 	if got := res.Float64("avg"); got < 8.2 || got > 8.3 {
 		t.Errorf("avg = %v", got)
+	}
+}
+
+// TestAggregateBigintSum 是回归测试：PG 对 SUM(bigint) 返回 numeric，
+// pgx 扫成 pgtype.Numeric（不是 int64），此前 Int64() 的类型断言漏了它，
+// 导致 SUM(bigint) 静默返回 0（demo 暴露：total=0 而实际 230）。
+func TestAggregateBigintSum(t *testing.T) {
+	db := setupUsers(t)
+	ctx := context.Background()
+
+	// bigint 列验证：PG 的 SUM(bigint) 返回 numeric（pgtype.Numeric），不是 int64。
+	type BigUser struct {
+		ID     int64 `db:"pk;auto"`
+		Amount int64
+	}
+	testutil.MustExec(t, db, `DROP TABLE IF EXISTS big_users`)
+	testutil.MustExec(t, db, `CREATE TABLE big_users (id bigserial PRIMARY KEY, amount bigint NOT NULL DEFAULT 0)`)
+	t.Cleanup(func() { _, _ = db.Pool.Exec(context.Background(), `DROP TABLE IF EXISTS big_users`) })
+	for _, amt := range []int64{100, 80, 50} {
+		u := &BigUser{Amount: amt}
+		if err := orm.Create(ctx, db, u); err != nil {
+			t.Fatalf("创建 BigUser 失败: %v", err)
+		}
+	}
+	res, err := orm.NewQuerySet[BigUser](db).Aggregate(ctx, map[string]string{
+		"total": "SUM(amount)",
+		"n":     "COUNT(*)",
+	})
+	if err != nil {
+		t.Fatalf("Aggregate 失败: %v", err)
+	}
+	if got := res.Int64("total"); got != 230 {
+		t.Errorf("SUM(bigint) total = %d, want 230", got)
+	}
+	if got := res.Float64("total"); got != 230 {
+		t.Errorf("Float64(SUM(bigint)) = %v, want 230", got)
+	}
+	if got := res.Int64("n"); got != 3 {
+		t.Errorf("COUNT(*) = %d, want 3", got)
 	}
 }
 

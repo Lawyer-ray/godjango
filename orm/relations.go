@@ -25,7 +25,7 @@ type joinedRel struct {
 }
 
 // SelectRelated 让查询用 LEFT JOIN 一并取出外键关联对象，
-// 结果回填到 T 上的关联字段（如 `Author *User \`db:"-"\``）。
+// 结果回填到 T 上的关联字段（如 `Author *User \`db:"-"\“）。
 // 关联字段必须是 struct 或 *struct；外键字段通过 fk= 标签的 FKTable 匹配，
 // 或按 <关联字段名>ID 命名约定匹配。
 func (q *QuerySet[T]) SelectRelated(fieldNames ...string) *QuerySet[T] {

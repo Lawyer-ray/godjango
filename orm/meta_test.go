@@ -38,8 +38,8 @@ func TestPluralize(t *testing.T) {
 }
 
 type metaTestUser struct {
-	ID        int64          `db:"pk;auto"`
-	Name      string         `db:"unique"`
+	ID        int64  `db:"pk;auto"`
+	Name      string `db:"unique"`
 	Email     string
 	Age       int
 	Meta      map[string]any `db:"json"`

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // QuerySet 是惰性的、不可变的查询构造器（对齐 Django QuerySet 语义）。
@@ -319,6 +320,11 @@ type AggregateResult struct {
 func (r *AggregateResult) Get(key string) any { return r.values[key] }
 
 // Int64 取整数值。
+//
+// 注意 pgx 的类型：COUNT(*) 返回 int64，而 SUM(bigint)/SUM(int) 返回
+// pgtype.Numeric（不是 int64），所以必须显式处理 pgtype 家族，
+// 不能只断言 Int64Value() (int64, error)——pgtype.Numeric 的签名是
+// Int64Value() (pgtype.Int8, error)，与前者不兼容。
 func (r *AggregateResult) Int64(key string) int64 {
 	v, ok := r.values[key]
 	if !ok || v == nil {
@@ -333,10 +339,28 @@ func (r *AggregateResult) Int64(key string) int64 {
 		return int64(n)
 	case float64:
 		return int64(n)
-	case interface{ Int64Value() (int64, error) }:
-		iv, err := n.Int64Value()
-		if err == nil {
-			return iv
+	case pgtype.Numeric:
+		if !n.Valid {
+			return 0
+		}
+		// pgtype.Numeric.Int64Value() 返回 pgtype.Int8（不是 int64）
+		if iv, err := n.Int64Value(); err == nil && iv.Valid {
+			return iv.Int64
+		}
+		if f, err := n.Float64Value(); err == nil && f.Valid {
+			return int64(f.Float64)
+		}
+	case pgtype.Int8:
+		if n.Valid {
+			return n.Int64
+		}
+	case pgtype.Int4:
+		if n.Valid {
+			return int64(n.Int32)
+		}
+	case pgtype.Float8:
+		if n.Valid {
+			return int64(n.Float64)
 		}
 	}
 	return 0
@@ -353,10 +377,22 @@ func (r *AggregateResult) Float64(key string) float64 {
 		return n
 	case int64:
 		return float64(n)
-	case interface{ Float64Value() (float64, error) }:
-		fv, err := n.Float64Value()
-		if err == nil {
-			return fv
+	case int32:
+		return float64(n)
+	case pgtype.Numeric:
+		if !n.Valid {
+			return 0
+		}
+		if f, err := n.Float64Value(); err == nil && f.Valid {
+			return f.Float64
+		}
+	case pgtype.Float8:
+		if n.Valid {
+			return n.Float64
+		}
+	case pgtype.Int8:
+		if n.Valid {
+			return float64(n.Int64)
 		}
 	}
 	return 0

@@ -58,9 +58,9 @@ type Execer interface {
 
 // TransactionOptions 是事务选项。
 type TransactionOptions struct {
-	ReadOnly      bool
-	Isolation     pgx.TxIsoLevel
-	SelectForUpd  bool
+	ReadOnly     bool
+	Isolation    pgx.TxIsoLevel
+	SelectForUpd bool
 }
 
 // Transaction 在一个事务中执行 fn；fn 返回错误时回滚，否则提交。

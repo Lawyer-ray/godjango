@@ -11,8 +11,8 @@ import (
 
 // benchUser 是基准专用的独立模型，避免与 orm_test 的 User（表 gj_users）互相干扰。
 type benchUser struct {
-	ID        int64          `db:"pk;auto"`
-	Name      string         `db:"unique"`
+	ID        int64  `db:"pk;auto"`
+	Name      string `db:"unique"`
 	Age       int
 	Email     string         `db:"null"`
 	Meta      map[string]any `db:"json"`

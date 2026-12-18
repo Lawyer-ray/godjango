@@ -18,7 +18,7 @@ func (Author) TableName() string { return "gj_authors" }
 
 // Book 带外键 + 关联字段（db:"-" 不落库）。
 type Book struct {
-	ID        int64   `db:"pk;auto"`
+	ID        int64 `db:"pk;auto"`
 	Title     string
 	AuthorID  int64 `db:"fk=gj_authors.id"`
 	Price     float64
