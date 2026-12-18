@@ -3,6 +3,7 @@ package orm
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -11,9 +12,13 @@ import (
 
 // DB 是 godjango 的数据库句柄：持有连接池 + 模型注册表。
 // 与 Django 的 connection/connections 对应。
+//
+// 注册表用 RWMutex 保护：NewQuerySet/Create 等每次调用都会 Register，
+// 并发查询（例如 httptest 多请求）会并发进入，无锁会触发 data race。
 type DB struct {
 	Pool    *pgxpool.Pool
 	DSN     string
+	mu      sync.RWMutex
 	models  []*Meta
 	byTable map[string]*Meta
 }
@@ -36,6 +41,8 @@ func (db *DB) Close() { db.Pool.Close() }
 
 // Register 注册一个模型的元数据（供迁移与 Admin 等使用）。
 func (db *DB) Register(m *Meta) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
 	if _, ok := db.byTable[m.Table]; ok {
 		return
 	}
@@ -43,11 +50,19 @@ func (db *DB) Register(m *Meta) {
 	db.byTable[m.Table] = m
 }
 
-// Models 返回已注册模型（按注册顺序）。
-func (db *DB) Models() []*Meta { return db.models }
+// Models 返回已注册模型（按注册顺序的副本）。
+func (db *DB) Models() []*Meta {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return append([]*Meta(nil), db.models...)
+}
 
 // MetaByTable 按表名取元数据。
-func (db *DB) MetaByTable(table string) *Meta { return db.byTable[table] }
+func (db *DB) MetaByTable(table string) *Meta {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	return db.byTable[table]
+}
 
 // Execer 是 *pgxpool.Pool 与 pgx.Tx 的公共子集，方便把查询放进事务。
 type Execer interface {
