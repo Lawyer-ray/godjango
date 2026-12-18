@@ -115,4 +115,42 @@ connections=1000 errors=0 p50_ms=136.09 p95_ms=194.10 p99_ms=215.31
 
 ## 独立 review fanout
 
-（复核者返回后填入）
+3 个只读 reviewer（新上下文）并行复核，均判 **BLOCK**：1 个 P0 + 7 个 P1 + 16 个 P2。
+
+### 复核结论表
+
+| 复核 | 范围 | 报告 | P0 | P1 | 修复提交 |
+|---|---|---|---:|---:|---|
+| 1/3 | orm + migrations | `review-orm-migrations.md` | 1（DB.Register 无锁） | 4 | `21ba8a4` `d2945ce` `a56b4eb` `40e342e` `a14862b` |
+| 2/3 | admin + auth + signals | `review-admin-auth-signals.md` | 0 | 3 | `0996d9e` `d2945ce` `21ba8a4` |
+| 3/3 | jobs + sse + demo + 文档 | `review-jobs-sse-demo.md` | 0 | 2 | `7d15e09` `12f9978` `64b0e75` `36e0548` |
+
+### 修复清单（全部落地并提交）
+
+| 提交 | 内容 | 对应发现 |
+|---|---|---|
+| `21ba8a4` | DB 注册表加 RWMutex（并发 `NewQuerySet` data race） | P0 |
+| `d2945ce` | jsonValue 统一 marshal、json;null 的 nil→SQL NULL、VerifyPassword 参数校验 | P1×3 |
+| `a56b4eb` | SelectRelated 多外键同表时先按 `<关联名>ID` 精确匹配 | P1 |
+| `0996d9e` | admin 列表页主键单元格对齐 | P1 |
+| `7d15e09` | jobs 租约回收 + pending 部分索引 + uniqueKey 解耦 | P1×2 |
+| `40e342e` | canonicalType 保留整型宽度与长度/精度 | P1 |
+| `12f9978` | SSE 帧注入防护 + 1MiB 体上限 + Drops() | P2×3 |
+| `64b0e75` | cron 不可满足表达式报错 + 入队失败记录 | P2×2 |
+| `36e0548` | demo SSE 改为先建流再 Publish + 真断言 | P2 |
+| `a14862b` | Exists 改 `SELECT 1 LIMIT 1`；Get 忽略 Limit | P2×2 |
+
+### 未修 P2（已记录进各 review 文件与 DESIGN §9）
+
+- `orm`：单字段 `pk;auto` 模型 `INSERT INTO t () VALUES ()`；`Transaction` 拼隔离级别字符串；`prefetchFK` 死代码
+- `migrations`：Rollback 按 name 字符串排序（5 位序号会错序）；`constraintColumns` 漏 `CREATE UNIQUE INDEX`；Diff 不比较 PK/Auto/Default
+- `admin`：排序不稳定、pk 未 URL 转义、DB 错误原文外泄、无 CSRF、筛选键裸列名
+- `signals`：`Send` 无 recover；PreSave/PreDelete/PostDelete 未接入 orm（demo 手工 Emit）
+- 文档：`GODJANGO_TEST_DSN` / `GODJANGO_DSN` 未写进 README
+
+### 修复后复验（2026-12-19 02:27）
+
+- `go build ./...`、`go vet ./...`、`gofmt -l .` 零错误
+- `go test -race -count=1 ./...` 7 个测试包全 `ok`
+- `go run ./cmd/demo` exit 0（含 SSE 流实收 `event: ping / data: ok`）
+- 复核者点名的 3 个测试盲区（并发 Register、*string JSONB、canonicalType 类型判定）**尚未补单测**（修复已落地，见下节「未完成项」）
