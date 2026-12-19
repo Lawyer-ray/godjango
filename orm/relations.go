@@ -10,9 +10,10 @@ import (
 )
 
 // annotation 是一条注解表达式（SELECT 额外列）。
+// expr 统一用 Expr 表达：Annotate 把原始 SQL 包成 RawExpr，AnnotateExpr 直接用 Expr。
 type annotation struct {
 	alias string
-	expr  string
+	expr  Expr
 }
 
 // joinedRel 描述一个 SelectRelated 关联。
@@ -91,11 +92,11 @@ func (q *QuerySet[T]) resolveRelations() ([]joinedRel, error) {
 // 模型的 q.err 已由 allJoined 先行检查，这里不再重复。
 func (q *QuerySet[T]) joinedSelectSQL(rels []joinedRel) (string, []any, error) {
 	var args []any
-	where, err := q.whereClause(&args)
+	where, err := q.whereClause(rootCtx(q.meta), &args)
 	if err != nil {
 		return "", nil, err
 	}
-	order, err := q.orderClause()
+	order, err := q.orderClause(mainAlias)
 	if err != nil {
 		return "", nil, err
 	}
@@ -216,6 +217,21 @@ func scanJoinedRow[T any](rows pgx.Rows, m *Meta, rels []joinedRel, dst *T) erro
 // expr 是原始 SQL 聚合/窗口表达式，如 COUNT(t."id")。
 func (q *QuerySet[T]) Annotate(alias, expr string) *QuerySet[T] {
 	c := q.Clone()
+	c.annots = append(c.annots, annotation{alias: alias, expr: RawExpr(expr)})
+	return c
+}
+
+// AnnotateExpr 与 Annotate 相同，但接收 Expr（如 orm.Subquery/orm.CountExpr/orm.Case），
+// 表达式里的参数会按编译顺序追加到查询参数里（占位符自动对齐）。
+//
+// 用法：
+//
+//	orm.NewQuerySet[Post](db).
+//	    AnnotateExpr("comment_count", orm.NewQuerySet[Comment](db).
+//	        Filter(orm.New("post_id", "=", orm.OuterRef("id"))).CountExpr()).
+//	    Values(ctx)
+func (q *QuerySet[T]) AnnotateExpr(alias string, expr Expr) *QuerySet[T] {
+	c := q.Clone()
 	c.annots = append(c.annots, annotation{alias: alias, expr: expr})
 	return c
 }
@@ -233,11 +249,11 @@ func (q *QuerySet[T]) Values(ctx context.Context) ([]map[string]any, error) {
 		return nil, q.err
 	}
 	var args []any
-	where, err := q.whereClause(&args)
+	where, err := q.whereClause(rootCtx(q.meta), &args)
 	if err != nil {
 		return nil, err
 	}
-	order, err := q.orderClause()
+	order, err := q.orderClause(mainAlias)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +280,13 @@ func (q *QuerySet[T]) Values(ctx context.Context) ([]map[string]any, error) {
 		}
 	}
 	for _, a := range q.annots {
-		cols = append(cols, a.expr+" AS "+quoteIdent(a.alias))
+		// 注解在 WHERE 之后编译：占位符编号从 WHERE 已用的参数之后继续，
+		// 与 args 的追加顺序一致（占位符在 SQL 文本里的先后无关）。
+		rendered, err := renderExpr(a.expr, rootCtx(q.meta), &args)
+		if err != nil {
+			return nil, err
+		}
+		cols = append(cols, rendered+" AS "+quoteIdent(a.alias))
 		names = append(names, a.alias)
 	}
 	var b strings.Builder

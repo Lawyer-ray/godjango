@@ -164,13 +164,14 @@ func (q *QuerySet[T]) SelectForUpdate() *QuerySet[T] {
 }
 
 // whereClause 编译全部条件，返回 SQL 片段与参数。
-func (q *QuerySet[T]) whereClause(args *[]any) (string, error) {
+// rc 是渲染上下文：顶层传 rootCtx(q.meta)，子查询内传内层上下文。
+func (q *QuerySet[T]) whereClause(rc *renderCtx, args *[]any) (string, error) {
 	if len(q.conds) == 0 {
 		return "", nil
 	}
 	parts := make([]string, 0, len(q.conds))
 	for _, cond := range q.conds {
-		s, err := compileQ(cond, q.meta, args)
+		s, err := compileQ(cond, rc, args)
 		if err != nil {
 			return "", err
 		}
@@ -179,8 +180,8 @@ func (q *QuerySet[T]) whereClause(args *[]any) (string, error) {
 	return " WHERE " + strings.Join(parts, " AND "), nil
 }
 
-// orderClause 编译 ORDER BY。
-func (q *QuerySet[T]) orderClause() (string, error) {
+// orderClause 编译 ORDER BY；alias 是当前查询在 SQL 里的表别名（顶层 "t"、子查询 "sub"）。
+func (q *QuerySet[T]) orderClause(alias string) (string, error) {
 	if len(q.orders) == 0 {
 		return "", nil
 	}
@@ -196,7 +197,7 @@ func (q *QuerySet[T]) orderClause() (string, error) {
 		if desc {
 			dir = "DESC"
 		}
-		parts = append(parts, aliasCol("t", f.Column)+" "+dir)
+		parts = append(parts, aliasCol(alias, f.Column)+" "+dir)
 	}
 	return " ORDER BY " + strings.Join(parts, ", "), nil
 }
@@ -207,11 +208,11 @@ func (q *QuerySet[T]) selectSQL() (string, []any, []*Field, error) {
 		return "", nil, nil, q.err
 	}
 	var args []any
-	where, err := q.whereClause(&args)
+	where, err := q.whereClause(rootCtx(q.meta), &args)
 	if err != nil {
 		return "", nil, nil, err
 	}
-	order, err := q.orderClause()
+	order, err := q.orderClause(mainAlias)
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -327,7 +328,7 @@ func (q *QuerySet[T]) Count(ctx context.Context) (int64, error) {
 		return 0, q.err
 	}
 	var args []any
-	where, err := q.whereClause(&args)
+	where, err := q.whereClause(rootCtx(q.meta), &args)
 	if err != nil {
 		return 0, err
 	}
@@ -347,7 +348,7 @@ func (q *QuerySet[T]) Exists(ctx context.Context) (bool, error) {
 		return false, q.err
 	}
 	var args []any
-	where, err := q.whereClause(&args)
+	where, err := q.whereClause(rootCtx(q.meta), &args)
 	if err != nil {
 		return false, err
 	}
@@ -391,7 +392,7 @@ func (q *QuerySet[T]) Aggregate(ctx context.Context, exprs map[string]string) (*
 		return nil, q.err
 	}
 	var args []any
-	where, err := q.whereClause(&args)
+	where, err := q.whereClause(rootCtx(q.meta), &args)
 	if err != nil {
 		return nil, err
 	}

@@ -48,16 +48,16 @@ func TestPkOfWithoutPK(t *testing.T) {
 
 // TestCompileQEdgeKinds 覆盖 compileQ 的空 NOT 与未知条件类型。
 func TestCompileQEdgeKinds(t *testing.T) {
-	m := MetaOf[covRelBook]()
+	rc := rootCtx(MetaOf[covRelBook]())
 	var args []any
 
 	// 空 NOT（正常路径构造不出来，直接给零值 items）
-	s, err := compileQ(Q{kind: qNot}, m, &args)
+	s, err := compileQ(Q{kind: qNot}, rc, &args)
 	if err != nil || s != "TRUE" {
 		t.Errorf("空 NOT 应编译成 TRUE，得到 %q err=%v", s, err)
 	}
 	// 未知 kind
-	if _, err := compileQ(Q{kind: qKind(99)}, m, &args); err == nil {
+	if _, err := compileQ(Q{kind: qKind(99)}, rc, &args); err == nil {
 		t.Error("未知条件类型应报错")
 	}
 }

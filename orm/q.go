@@ -89,7 +89,8 @@ func normalizeOp(op string) string {
 }
 
 // compileQ 把条件树编译成带占位符的 SQL 片段，并登记参数。
-func compileQ(q Q, meta *Meta, args *[]any) (string, error) {
+// rc 决定列名按哪个模型的元数据解析、带哪个表别名（顶层 "t"，子查询内层 "sub"）。
+func compileQ(q Q, rc *renderCtx, args *[]any) (string, error) {
 	switch q.kind {
 	case qAnd:
 		if len(q.items) == 0 {
@@ -97,7 +98,7 @@ func compileQ(q Q, meta *Meta, args *[]any) (string, error) {
 		}
 		parts := make([]string, 0, len(q.items))
 		for _, item := range q.items {
-			s, err := compileQ(item, meta, args)
+			s, err := compileQ(item, rc, args)
 			if err != nil {
 				return "", err
 			}
@@ -110,7 +111,7 @@ func compileQ(q Q, meta *Meta, args *[]any) (string, error) {
 		}
 		parts := make([]string, 0, len(q.items))
 		for _, item := range q.items {
-			s, err := compileQ(item, meta, args)
+			s, err := compileQ(item, rc, args)
 			if err != nil {
 				return "", err
 			}
@@ -121,23 +122,23 @@ func compileQ(q Q, meta *Meta, args *[]any) (string, error) {
 		if len(q.items) == 0 {
 			return "TRUE", nil
 		}
-		s, err := compileQ(q.items[0], meta, args)
+		s, err := compileQ(q.items[0], rc, args)
 		if err != nil {
 			return "", err
 		}
 		return "NOT (" + s + ")", nil
 	case qLeaf:
-		return compileLeaf(q, meta, args)
+		return compileLeaf(q, rc, args)
 	}
 	return "", fmt.Errorf("orm: 未知条件类型 %d", q.kind)
 }
 
-func compileLeaf(q Q, meta *Meta, args *[]any) (string, error) {
-	f := meta.LookupField(q.field)
+func compileLeaf(q Q, rc *renderCtx, args *[]any) (string, error) {
+	f := rc.meta.LookupField(q.field)
 	if f == nil {
-		return "", fmt.Errorf("orm: 未知字段 %q（表 %s）", q.field, meta.Table)
+		return "", fmt.Errorf("orm: 未知字段 %q（表 %s）", q.field, rc.meta.Table)
 	}
-	col := aliasCol("t", f.Column)
+	col := aliasCol(rc.alias, f.Column)
 	op := normalizeOp(q.op)
 
 	// nil 值的等值判断转成 IS NULL，与 Django 一致。
@@ -161,7 +162,7 @@ func compileLeaf(q Q, meta *Meta, args *[]any) (string, error) {
 	case "=", "<>", ">", ">=", "<", "<=":
 		// 右侧可以是普通值（占位符）或 Expr（如 orm.F("likes")、orm.F("views").Add(1)）。
 		if ex, isExpr := q.value.(Expr); isExpr {
-			rhs, err := ex.render(meta, args)
+			rhs, err := ex.render(rc, args)
 			if err != nil {
 				return "", err
 			}
