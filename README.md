@@ -14,14 +14,14 @@
 
 ## 特性
 
-- **ORM（`orm`）**：struct tag 声明模型 → 反射元数据（`MetaOf[T]()`）；泛型且不可变的 `QuerySet[T]`；`Q` 条件树（AND/OR/NOT）；`F()` 表达式与 `QuerySet.Update`；`Only/Defer` 部分列投影；`SelectRelated`（LEFT JOIN）与 `PrefetchRelated / PrefetchNested / PrefetchMany`（批量 IN，无 N+1）；事务（`Transaction` / `TransactionCtx`）；`SelectForUpdate`；读写分离。
-- **迁移（`migrations`）**：模型快照 ↔ 数据库快照 `Diff`；生成可逆 SQL 对（Up/Down）写入 JSON 迁移文件；`Migrate` 幂等、`Rollback` 倒序回滚。覆盖建表/删表/加列/删列/改类型/默认值/主键/唯一约束/外键/普通索引/自增位，以及 `auto_now` / `auto_now_add` 的 PostgreSQL 触发器。
-- **Admin（`admin`）**：`admin.Register[T](site, Options{...})` 反射生成列表（搜索/筛选/分页/排序）、新建、编辑、删除页面；CSRF 校验；可挂 `auth.Manager` 做登录与 `.view/.add/.change/.delete` 权限（401/403）；批量 action（内置 `delete_selected` + `AddAction`）。
-- **Auth（`auth`）**：argon2id 口令散列（常量时间校验）；cookie session（`HttpOnly`、`SameSite=Lax`）；`Store` 接口（默认 `MemoryStore`，可换 Redis/DB）；`RequireAuth` / `RequirePermission` 中间件。
+- **ORM（`orm`）**：struct tag 声明模型 → 反射元数据（`MetaOf[T]()`）；泛型且不可变的 `QuerySet[T]`；`Q` 条件树（AND/OR/NOT）；`F()`/`RawExpr` 表达式与 `QuerySet.Update`；**`Subquery`/`OuterRef`/`CountExpr` 相关子查询**与 `AnnotateExpr`；**`Case`/`When` 条件表达式**；**`ManyToMany[T,R]` 多对多助手**（`EnsureM2MTable` + `Add/Remove/Set/All/IDs/Count`）；`Only/Defer` 部分列投影；`SelectRelated`（LEFT JOIN）与 `PrefetchRelated / PrefetchNested / PrefetchMany`（批量 IN，无 N+1）；事务（`Transaction` / `TransactionCtx`）；`SelectForUpdate`；读写分离。
+- **迁移（`migrations`）**：模型快照 ↔ 数据库快照 `Diff`；生成可逆 SQL 对（Up/Down）写入 JSON 迁移文件；`Migrate` 幂等、`Rollback` 倒序回滚。覆盖建表/删表/加列/删列/改类型/默认值/主键/唯一约束/外键/普通索引/自增位，以及 `auto_now` / `auto_now_add` 的 PostgreSQL 触发器。**数据迁移**：`RegisterPython` + `WriteDataMigration`（RunPython 等价物，迁移事务内执行、可回滚）；**迁移依赖图**：`MigrationFile.Dependencies` + `WriteMigrationWithDeps`（稳定拓扑排序、缺失/成环报错）；只读 `Plan` 列出待应用顺序。
+- **Admin（`admin`）**：`admin.Register[T](site, Options{...})` 反射生成列表（搜索/筛选/分页/排序）、新建、编辑、删除页面；CSRF 校验；可挂 `auth.Manager` 做登录与 `.view/.add/.change/.delete` 权限（401/403）；批量 action（内置 `delete_selected` + `AddAction`）；**非等值筛选**（`f_<col>__gt/gte/lt/lte/ne/contains/isnull/in`，非法值 400）；**Inline 一对多子表**（编辑页展示/新增/删除，独立 `Inline.Permission`）。
+- **Auth（`auth`）**：argon2id 口令散列（常量时间校验）；cookie session（`HttpOnly`、`SameSite=Lax`）；`Store` 接口（默认 `MemoryStore`；**`PGStore`/`PGPermissionStore` 持久化实现** + `EnsureAuthTables` + `SetPermissionStore` 挂接，含最小 `auth_users/auth_groups/auth_user_groups` 表与 `CreateUser`/`VerifyUser`）；`RequireAuth` / `RequirePermission` 中间件。
 - **Signals（`signals`）**：进程内事件总线 `Bus`；`orm` 的 Create/Save/Delete 自动发 `PreSave/PostSave/PreDelete/PostDelete`；单回调 panic 隔离；`PGTransport` 用 PostgreSQL `LISTEN/NOTIFY` 做跨进程事件（零新依赖），超 8000 字节 payload 自动落 `gj_signal_outbox` 表并由 NOTIFY 传引用。
 - **任务队列（`jobs`）**：PostgreSQL 表 `gj_jobs` 做队列，`FOR UPDATE SKIP LOCKED` 并发领取；失败重试 + 指数退避；worker 崩溃租约回收（5 分钟）；唯一键幂等入队；`@every <duration>` 与 5 段 cron 定时任务。
 - **SSE（`sse`）**：`Broker` 广播 + 标准 `text/event-stream` Handler（心跳、重试帧、慢消费者丢弃计数、写超时）+ `PublishHandler`（POST JSON 广播）；附带 1000 并发压测脚本 `scripts/ssebench`。
-- **工程质量**：`go test -race` 全绿；核心 7 包语句覆盖率 **100.0%**（每包 100%，264 个测试）；3 份独立对抗式复核报告与修复记录（`docs/agents/`）；`cmd/demo` 一键全栈演示。
+- **工程质量**：`go test -race` 全绿；核心 7 包语句覆盖率 **100.0%**（每包 100%，345 个测试函数）+ gobco 条件覆盖率 **98.0%**（逐包 ≥95%）；3 份独立对抗式复核报告与修复记录（`docs/agents/`）；`cmd/demo` 一键全栈演示；与 Django 的能力/覆盖/基准对比见 [`docs/DJANGO-COMPARE.md`](docs/DJANGO-COMPARE.md)。
 
 ## 安装
 
@@ -121,10 +121,10 @@ func main() {
 
 | 包 | 对应 Django | 核心 API |
 |---|---|---|
-| `orm` | `django.db.models` + `transaction` | `Open` / `OpenReadWrite`、`MetaOf[T]`、`NewQuerySet[T]`、`Filter/Exclude/OrderBy/Limit/Offset/SelectForUpdate/Only/Defer/SelectRelated/Annotate/GroupBy/Values/First/Count/Exists/Get/All/Aggregate/Update`、`New/And/Or/Not`（Q）、`F/RawExpr`、`Create/Save/Delete/DeleteByPK/GetByPK`（+`*With`）、`Transaction/TransactionCtx`、`PrefetchRelated/PrefetchNested/PrefetchMany` |
-| `migrations` | `django.db.migrations` | `SnapshotFromModels` / `SnapshotFromDB`、`Diff`、`WriteMigration`、`Migrate`、`Rollback` |
-| `admin` | `django.contrib.admin` | `NewSite`、`Register[T]`、`Options{ListDisplay,SearchFields,ListFilter,PerPage,Permission,Actions}`、`Site.SetAuth`、`Site.Handler`、`ModelAdmin.AddAction` |
-| `auth` | `django.contrib.auth` | `HashPassword` / `VerifyPassword`、`NewManager`、`Login` / `Logout` / `CurrentUser`、`RequireAuth`、`SetPermissions` / `HasPermission` / `RequirePermission` |
+| `orm` | `django.db.models` + `transaction` | `Open` / `OpenReadWrite`、`MetaOf[T]`、`NewQuerySet[T]`、`Filter/Exclude/OrderBy/Limit/Offset/SelectForUpdate/Only/Defer/SelectRelated/Annotate/AnnotateExpr/GroupBy/Values/First/Count/Exists/Get/All/Aggregate/Update`、`New/And/Or/Not`（Q）、`F/RawExpr`、`Subquery/OuterRef/CountExpr`、`Case/When/Else`、`ManyToMany`（`EnsureM2MTable/NewManyToMany`）、`Create/Save/Delete/DeleteByPK/GetByPK`（+`*With`）、`Transaction/TransactionCtx`、`PrefetchRelated/PrefetchNested/PrefetchMany` |
+| `migrations` | `django.db.migrations` | `SnapshotFromModels` / `SnapshotFromDB`、`Diff`、`WriteMigration` / `WriteMigrationWithDeps`、`WriteDataMigration` / `RegisterPython`、`Migrate`、`Rollback`、`Plan` |
+| `admin` | `django.contrib.admin` | `NewSite`、`Register[T]`、`Options{ListDisplay,SearchFields,ListFilter,PerPage,Permission,Actions,Inlines}`、`Inline{Table,FKColumn,DisplayFields,Fields,Permission,PKColumn}`、`Site.SetAuth`、`Site.Handler`、`ModelAdmin.AddAction` |
+| `auth` | `django.contrib.auth` | `HashPassword` / `VerifyPassword`、`NewManager`、`Login` / `Logout` / `CurrentUser`、`RequireAuth`、`SetPermissions` / `HasPermission` / `RequirePermission`、`EnsureAuthTables`、`NewPGStore` / `NewPGPermissionStore`、`SetPermissionStore`、`CreateUser` / `VerifyUser` |
 | `signals` | `django.dispatch` | `New` / `Connect` / `Send`、`Default`、`PreSave/PostSave/PreDelete/PostDelete`、`NewPGTransport`（`Notify/Emit/Listen/CleanupOutbox/Close`） |
 | `jobs` | `django-q2` / Celery 简版 | `EnsureTable`、`New`、`Register`、`Enqueue`（`WithRunAt/WithMaxAttempts/WithUniqueKey`）、`RunOnce`、`Run`、`Schedule`、`SetBackoff` |
 | `sse` | Channels（SSE 视角） | `NewBroker`、`Subscribe`、`Publish`、`Handler(Options)`、`PublishHandler`、`SubscriberCount`、`Drops`、`Close` |
@@ -266,6 +266,7 @@ go run ./scripts/ssebench -n 1000  # SSE 1000 并发压测
 | `GODJANGO_TEST_MIGRATIONS_DSN` | `postgres:///godjango_test_migrations?host=/var/run/postgresql` | `migrations` 测试库 |
 | `GODJANGO_TEST_ADMIN_DSN` | `postgres:///godjango_test_admin?host=/var/run/postgresql` | `admin` 测试与基准 |
 | `GODJANGO_TEST_JOBS_DSN` | `postgres:///godjango_test_jobs?host=/var/run/postgresql` | `jobs` 测试库 |
+| `GODJANGO_TEST_AUTH_DSN` | `postgres:///godjango_test_auth?host=/var/run/postgresql` | `auth` 持久化存储测试库 |
 | `GODJANGO_DSN` | 同默认测试库 | `cmd/demo` 连接串 |
 
 ## 实测数据（2026-12-19，本机实测，明细见 [docs/BENCH.md](docs/BENCH.md)）
@@ -283,7 +284,9 @@ go run ./scripts/ssebench -n 1000  # SSE 1000 并发压测
 
 > 口径：核心 7 个库包的 Go 语句覆盖率（`go test -coverprofile=... -covermode=atomic ./admin ./auth ./jobs ./migrations ./orm ./signals ./sse` 后 `go tool cover -func` 的 total）。`cmd/demo`、`scripts/ssebench`、`testutil` 是入口/测试夹具，不计入；每个函数均 100.0%，无不可达死代码（测试过程中发现并删除的不可达分支在提交说明里逐条记录）。
 
-- `go test -race -count=1 ./...`：7 个测试包全绿（264 个测试函数）。
+- `go test -race -count=1 ./...`：7 个测试包全绿（345 个测试函数）。
+- `GOBIN=/tmp/gobin scripts/branchcov.sh`（gobco 条件覆盖）：**2136/2180 = 98.0%**，逐包 ≥95%（admin 482/482、auth 102/102、jobs 160/160、migrations 394/402、orm 898/934、signals 68/68、sse 32/32）。
+- 新特性基准：`BenchmarkSubqueryFilter` ≈ 1.5 ms/op（339 allocs）、`BenchmarkCaseAnnotate` ≈ 194 µs/op（217 allocs）、`BenchmarkM2MAll` ≈ 114 µs/op（79 allocs），均含真实 PG 往返。
 - `go run ./scripts/ssebench -n 1000`：`connections=1000 errors=0 p50_ms=124.49 p95_ms=191.65 p99_ms=197.76`
   （`-publish` 模式 p50 95.68 / p95 122.00 / p99 126.10；数值随机器负载波动，以同机重复测量为准）。
 - 基准（`BenchmarkMetaOf` ≈ 27 ns/op 零分配、`BenchmarkPublish` ≈ 200 ns/op 零分配、`BenchmarkQuerySetFilter` ≈ 150 µs/op 含真实 PG 往返）见 `docs/BENCH.md`。
@@ -291,10 +294,10 @@ go run ./scripts/ssebench -n 1000  # SSE 1000 并发压测
 ## 项目结构
 
 ```
-orm/          模型元数据、Q 条件树、泛型 QuerySet、CRUD、事务、关联预取、F 表达式、读写分离
-migrations/   模型/DB 快照、Diff、迁移文件读写、Migrate / Rollback、auto_now 触发器
-admin/        反射自动 CRUD 后台（列表/搜索/筛选/分页/CSRF/权限/批量 action）
-auth/         argon2id 口令、cookie session、权限中间件
+orm/          模型元数据、Q 条件树、泛型 QuerySet、CRUD、事务、关联预取、F/Subquery/Case/ManyToMany、读写分离
+migrations/   模型/DB 快照、Diff、迁移文件读写、RunPython 数据迁移、依赖图、Plan、Migrate / Rollback、auto_now 触发器
+admin/        反射自动 CRUD 后台（列表/搜索/筛选/非等值后缀/分页/CSRF/权限/批量 action/inline 子表）
+auth/         argon2id 口令、cookie session、权限中间件、PG 持久化会话/权限存储
 signals/      进程内事件总线 + PG LISTEN/NOTIFY 跨进程传输（大 payload outbox 回退）
 jobs/         PostgreSQL 任务队列（重试、租约回收、唯一键、cron）
 sse/          SSE Broker / Handler / PublishHandler
@@ -303,6 +306,7 @@ cmd/demo/     一键全栈演示入口
 scripts/ssebench/  1000 并发 SSE 压测
 docs/DESIGN.md     架构决策与模块设计
 docs/BENCH.md      基准与覆盖率原始记录
+docs/DJANGO-COMPARE.md  与 Django 的能力 / 覆盖 / 基准对比
 docs/agents/       多 agent 并行切片、独立复核报告与修复记录
 ```
 
@@ -312,13 +316,14 @@ docs/agents/       多 agent 并行切片、独立复核报告与修复记录
 - **`Only` / `Defer` 未投影字段保持 Go 零值**：Go 侧不做延迟加载与回查（不像 Django 的 deferred attribute）。
 - **PG NOTIFY 本身有 8000 字节上限**：超过时自动走 `gj_signal_outbox` 表 + 引用 NOTIFY 回退，不静默截断。
 - **Admin 是最小可用实现**：服务端渲染的纯 HTML 页面（无前端主题/JS 交互），路由与语义对齐 `django.contrib.admin` 核心。
-- **Session 默认存内存**：`auth.Store` 是接口，生产环境请换成 Redis / 数据库实现（多实例共享）。
+- **Session 默认存内存**：`auth.Store` 是接口；生产环境可挂 `auth.NewPGStore(pool)` + `auth.EnsureAuthTables`（多实例共享），或换 Redis 实现。
 - **cron 为分钟粒度**：5 段标准 cron（分 时 日 月 周），秒级周期用 `@every <duration>`。
 
 ## 文档
 
 - [docs/DESIGN.md](docs/DESIGN.md) — 架构决策与各子系统设计、能力补齐记录
-- [docs/BENCH.md](docs/BENCH.md) — 基准测试、SSE 压测、覆盖率原始输出
+- [docs/BENCH.md](docs/BENCH.md) — 基准测试、SSE 压测、语句/条件覆盖率原始输出
+- [docs/DJANGO-COMPARE.md](docs/DJANGO-COMPARE.md) — 与 Django 的能力对照、覆盖率与基准对比
 - [docs/agents/](docs/agents/) — 多 agent 并行切片记录与 3 份独立复核报告
 
 ## License

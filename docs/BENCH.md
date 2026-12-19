@@ -80,23 +80,36 @@ connections=1000 errors=0 p50_ms=81.63 p95_ms=107.27 p99_ms=121.31
 > - `jobs`：`Queue` 增加可注入时钟以便确定性测 cron，定时入队失败处置抽出 `handleScheduleEnqueueErr`。
 > 覆盖率从 77.7% 提到 100% 的口径是「真实断言」：未删除/弱化任何既有断言，未用 build 标签或测试排除。
 
-## 条件（分支）覆盖率（`gobco -branch`，2026-12-19 实测）
+## 条件（分支）覆盖率（`gobco -branch`，2026-12-19 新特性追补后实测）
 
 > 工具：`gobco`（外部可选工具，不写入 `go.mod`；`GOBIN=/tmp/gobin go install github.com/moneyforward/gobco@latest`）。
 > 一键复跑：`GOBIN=/tmp/gobin scripts/branchcov.sh`（对核心 7 包逐个跑 `gobco -branch ./<pkg>` 并汇总）。
 
 | 包 | 条件命中/总数 | 分支覆盖率 |
 |---|---:|---:|
-| `admin` | 376/376 | 100.0% |
-| `auth` | 54/54 | 100.0% |
+| `admin` | 482/482 | 100.0% |
+| `auth` | 102/102 | 100.0% |
 | `jobs` | 160/160 | 100.0% |
-| `migrations` | 348/356 | 97.8% |
-| `orm` | 766/802 | 95.5% |
+| `migrations` | 394/402 | 98.0% |
+| `orm` | 898/934 | 96.1% |
 | `signals` | 68/68 | 100.0% |
 | `sse` | 32/32 | 100.0% |
-| **核心 7 包合计** | **1804/1848** | **97.6%** |
+| **核心 7 包合计** | **2136/2180** | **98.0%** |
 
 > 口径：gobco 统计的是 Go 源码里每个布尔子条件的 true/false 双向命中；逐包均 ≥ 95%。
-> 未覆盖的 45 条条件主要是 `migrations/snapshot.go` 与 `orm/model.go` 里 `reflect.Kind` 枚举分支
+> 未覆盖的 44 条条件主要是 `migrations/snapshot.go` 与 `orm/model.go` 里 `reflect.Kind` 枚举分支
 > （如 `int8/int16/int32`、`uint8/uint16/uint32`、`float32` 等未在测试模型里出现的字段类型）
 > 以及 `sortedTableNames/sortedColumnNames` 的去重分支（map 迭代天然不重复）。
+
+## 新特性基准（2026-12-19 追补，真实 PostgreSQL）
+
+```
+$ go test -run='^$' -bench='SubqueryFilter|CaseAnnotate|M2MAll' -benchmem -benchtime=200ms ./orm
+BenchmarkSubqueryFilter-40    	     156	   2915643 ns/op	   21813 B/op	     465 allocs/op
+BenchmarkCaseAnnotate-40      	    1407	    164000 ns/op	   12881 B/op	     217 allocs/op
+BenchmarkM2MAll-40            	    1810	    112057 ns/op	    2440 B/op	      79 allocs/op
+```
+
+> 说明：`BenchmarkSubqueryFilter` 为 50 post × 50 comment 的相关子查询过滤（含 ORDER BY/LIMIT）；
+> `BenchmarkCaseAnnotate` 为 20 行 CASE WHEN 注解 + Values；`BenchmarkM2MAll` 为多对多 All 读取 10 条关联。
+> 数值随机器负载波动，以同机重复测量为准。
