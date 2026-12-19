@@ -353,8 +353,16 @@ func PrefetchRelated[T any, R any](ctx context.Context, e Execer, items []T, fkF
 		args = append(args, id)
 		phs = append(phs, fmt.Sprintf("$%d", len(args)))
 	}
+	// 关联目标列：优先用外键标签声明的 fk=table.col 的目标列，
+	// 没声明时退回被关联表的主键（不能总用主键——fk=users.code 这类指向非主键列时会对错列）。
+	targetField := mR.PK
+	if fk.FKColumn != "" {
+		if f := mR.FieldByColumn(fk.FKColumn); f != nil {
+			targetField = f
+		}
+	}
 	sql := fmt.Sprintf("SELECT %s FROM %s AS t WHERE t.%s IN (%s)",
-		selectColumns(mR), quoteIdent(mR.Table), quoteIdent(mR.PK.Column), strings.Join(phs, ", "))
+		selectColumns(mR), quoteIdent(mR.Table), quoteIdent(targetField.Column), strings.Join(phs, ", "))
 	rows, err := e.Query(ctx, sql, args...)
 	if err != nil {
 		return fmt.Errorf("orm: prefetch 查询失败: %w", err)
@@ -366,8 +374,8 @@ func PrefetchRelated[T any, R any](ctx context.Context, e Execer, items []T, fkF
 	}
 	byPK := make(map[any]*R, len(recs))
 	for i := range recs {
-		pk := reflect.ValueOf(&recs[i]).Elem().FieldByName(mR.PK.GoName).Interface()
-		byPK[pk] = &recs[i]
+		key := reflect.ValueOf(&recs[i]).Elem().FieldByName(targetField.GoName).Interface()
+		byPK[key] = &recs[i]
 	}
 	for i := 0; i < rv.Len(); i++ {
 		item := rv.Index(i)
