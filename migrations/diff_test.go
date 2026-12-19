@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -166,5 +167,109 @@ func TestDiffIgnoresEquivalentTypeAliases(t *testing.T) {
 
 	if ops := Diff(from, to); len(ops) != 0 {
 		t.Fatalf("等价类型不应产生 Op，实际: %+v", ops)
+	}
+}
+
+// TestDiffDetectsRealTypeChanges 验证 canonicalType 不再把真实变更误判成无变更：
+// integer→bigint、varchar(50)→text、numeric(10,2)→numeric(18,2) 都要产生 Op。
+func TestDiffDetectsRealTypeChanges(t *testing.T) {
+	from := &Snapshot{Tables: map[string]Table{
+		"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+			"id":    {Name: "id", Type: "bigint", PK: true},
+			"age":   {Name: "age", Type: "integer"},
+			"name":  {Name: "name", Type: "varchar(50)"},
+			"money": {Name: "money", Type: "numeric(10,2)"},
+		}},
+	}}
+	to := &Snapshot{Tables: map[string]Table{
+		"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+			"id":    {Name: "id", Type: "bigint", PK: true},
+			"age":   {Name: "age", Type: "bigint"},
+			"name":  {Name: "name", Type: "text"},
+			"money": {Name: "money", Type: "numeric(18,2)"},
+		}},
+	}}
+	ops := Diff(from, to)
+	if len(ops) != 3 {
+		t.Fatalf("三处真实类型变更应产出 3 个 Op，实际 %d: %+v", len(ops), ops)
+	}
+	for _, op := range ops {
+		if !strings.Contains(op.Up, "ALTER COLUMN") || !strings.Contains(op.Up, " TYPE ") {
+			t.Errorf("Op 应为改类型语句: %+v", op)
+		}
+	}
+}
+
+// TestDiffPKAndDefaultChanges 验证主键与默认值变更也能生成可逆 Op。
+func TestDiffPKAndDefaultChanges(t *testing.T) {
+	from := &Snapshot{Tables: map[string]Table{
+		"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+			"id":    {Name: "id", Type: "bigint", PK: true},
+			"state": {Name: "state", Type: "text", Default: "draft"},
+		}},
+	}}
+	to := &Snapshot{Tables: map[string]Table{
+		"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+			"id":    {Name: "id", Type: "bigint"},
+			"state": {Name: "state", Type: "text", Default: "published"},
+		}},
+	}}
+	ops := Diff(from, to)
+	var dropPK, setDefault bool
+	for _, op := range ops {
+		if strings.Contains(op.Up, "DROP CONSTRAINT") && strings.Contains(op.Up, "_pkey") {
+			dropPK = true
+			if !strings.Contains(op.Down, "ADD PRIMARY KEY") {
+				t.Errorf("主键回退 Op 应可逆: %+v", op)
+			}
+		}
+		if strings.Contains(op.Up, "SET DEFAULT published") && strings.Contains(op.Down, "DROP DEFAULT") {
+			setDefault = true
+		}
+	}
+	if !dropPK {
+		t.Errorf("应产出主键删除 Op: %+v", ops)
+	}
+	if !setDefault {
+		t.Errorf("应产出默认值变更 Op: %+v", ops)
+	}
+}
+
+// TestDiffUniqueDropDirection 验证 UNIQUE 删除方向的 Up/Down 成对。
+func TestDiffUniqueDropDirection(t *testing.T) {
+	from := &Snapshot{Tables: map[string]Table{
+		"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+			"id":   {Name: "id", Type: "bigint", PK: true},
+			"code": {Name: "code", Type: "text", Unique: true},
+		}},
+	}}
+	to := &Snapshot{Tables: map[string]Table{
+		"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+			"id":   {Name: "id", Type: "bigint", PK: true},
+			"code": {Name: "code", Type: "text"},
+		}},
+	}}
+	ops := Diff(from, to)
+	if len(ops) != 1 {
+		t.Fatalf("应产出 1 个 Op，实际 %+v", ops)
+	}
+	if !strings.Contains(ops[0].Up, "DROP CONSTRAINT") || !strings.Contains(ops[0].Down, "ADD CONSTRAINT") {
+		t.Errorf("UNIQUE 删除方向不对: %+v", ops[0])
+	}
+}
+
+// TestNormalizeDefault 验证默认值归一化（PG 的 ::text 与引号剥离）。
+func TestNormalizeDefault(t *testing.T) {
+	cases := map[string]string{
+		"":                  "",
+		"0":                 "0",
+		"'draft'::text":     "draft",
+		"draft":             "draft",
+		"'published'::text": "published",
+	}
+	for in, want := range cases {
+		if got := normalizeDefault(in); got != want {
+			t.Errorf("normalizeDefault(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
