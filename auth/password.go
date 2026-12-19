@@ -21,12 +21,16 @@ const (
 	saltLen      = 16
 )
 
+// randReader 是随机数来源；默认 crypto/rand.Reader，测试可替换（只影响本包，
+// 不动全局 crypto/rand.Reader，避免干扰 pgx/SCRAM 等其它并发使用方）。
+var randReader io.Reader = rand.Reader
+
 // HashPassword 用 argon2id 计算口令散列，返回编码串（含参数与 salt）。
 func HashPassword(password string) (string, error) {
 	salt := make([]byte, saltLen)
 	// 用 io.ReadFull(rand.Reader) 而不是 crypto/rand.Read：后者在 Go 1.24+ 里读取
 	// 失败会直接 fatal，错误分支不可达也不可测；io.ReadFull 保留可传播的错误。
-	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
+	if _, err := io.ReadFull(randReader, salt); err != nil {
 		return "", fmt.Errorf("auth: 生成 salt 失败: %w", err)
 	}
 	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)

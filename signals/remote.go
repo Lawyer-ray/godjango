@@ -46,6 +46,10 @@ const ensureOutboxSQL = `CREATE TABLE IF NOT EXISTS gj_signal_outbox (
 	created_at timestamptz NOT NULL DEFAULT now()
 )`
 
+// randReader 是随机数来源；默认 crypto/rand.Reader，测试可替换（只影响本包，
+// 不动全局 crypto/rand.Reader，避免干扰 pgx/SCRAM 等其它并发使用方）。
+var randReader io.Reader = rand.Reader
+
 // PGTransport 是跨进程事件传输：发送走 pgxpool，监听占一条专用连接。
 type PGTransport struct {
 	channel string
@@ -79,7 +83,7 @@ func NewPGTransport(ctx context.Context, dsn, channel string) (*PGTransport, err
 	buf := make([]byte, 16)
 	// 用 io.ReadFull(rand.Reader) 而不是 crypto/rand.Read：后者在 Go 1.24+ 里读取
 	// 失败会直接 fatal，错误分支不可达也不可测；io.ReadFull 保留可传播的错误。
-	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
+	if _, err := io.ReadFull(randReader, buf); err != nil {
 		conn.Close(ctx)
 		pool.Close()
 		return nil, fmt.Errorf("signals: 生成 origin 失败: %w", err)

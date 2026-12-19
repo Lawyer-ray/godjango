@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -227,7 +226,7 @@ func generateToken() (string, error) {
 	buf := make([]byte, tokenBytes)
 	// 用 io.ReadFull(rand.Reader) 而不是 crypto/rand.Read：后者在 Go 1.24+ 里读取
 	// 失败会直接 fatal，错误分支不可达也不可测；io.ReadFull 保留可传播的错误。
-	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
+	if _, err := io.ReadFull(randReader, buf); err != nil {
 		return "", fmt.Errorf("auth: 生成会话令牌失败: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil

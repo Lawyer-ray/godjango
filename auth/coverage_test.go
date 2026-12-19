@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -31,12 +30,13 @@ func (s *failingStore) Get(context.Context, string) (Session, bool, error) {
 }
 func (s *failingStore) Delete(context.Context, string) error { return nil }
 
-// withFailingRand 临时替换 crypto/rand.Reader 为失败读取器，并在测试结束时恢复。
+// withFailingRand 临时替换本包的 randReader 为失败读取器，并在测试结束时恢复。
+// 不替换全局 crypto/rand.Reader：pgx 建连（SCRAM）等并发使用方会因此 fatal。
 func withFailingRand(t *testing.T) {
 	t.Helper()
-	orig := rand.Reader
-	rand.Reader = failingReader{}
-	t.Cleanup(func() { rand.Reader = orig })
+	orig := randReader
+	randReader = failingReader{}
+	t.Cleanup(func() { randReader = orig })
 }
 
 // TestLoginReturnsGenerateTokenError 覆盖 Login 在生成令牌失败时返回错误且不写 cookie。

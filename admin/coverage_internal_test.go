@@ -2,7 +2,6 @@ package admin
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -283,9 +282,9 @@ func newTestSiteWith(t *testing.T, table string, res resource) *Site {
 
 // TestNewSitePanicsOnRandFailure 覆盖 NewSite 在 crypto/rand 失败时的 panic 分支。
 func TestNewSitePanicsOnRandFailure(t *testing.T) {
-	orig := rand.Reader
-	rand.Reader = failingReader{}
-	t.Cleanup(func() { rand.Reader = orig })
+	orig := randReader
+	randReader = failingReader{}
+	t.Cleanup(func() { randReader = orig })
 
 	defer func() {
 		r := recover()

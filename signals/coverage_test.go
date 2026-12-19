@@ -2,7 +2,6 @@ package signals
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"net/url"
 	"os"
@@ -27,12 +26,13 @@ type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("熵源不可用") }
 
-// withFailingRand 临时替换 crypto/rand.Reader 为失败读取器并在测试结束恢复。
+// withFailingRand 临时替换本包的 randReader 为失败读取器并在测试结束恢复。
+// 不替换全局 crypto/rand.Reader：pgx 建连（SCRAM 密码认证）会因此 fatal。
 func withFailingRand(t *testing.T) {
 	t.Helper()
-	orig := rand.Reader
-	rand.Reader = failingReader{}
-	t.Cleanup(func() { rand.Reader = orig })
+	orig := randReader
+	randReader = failingReader{}
+	t.Cleanup(func() { randReader = orig })
 }
 
 // dsnWithOption 在连接串上附加一个运行时参数（options）。
