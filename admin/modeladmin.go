@@ -110,16 +110,23 @@ func (a *ModelAdmin[T]) list(ctx context.Context, p listParams) (*listResult, er
 	}
 
 	// 排序：?sort=col 升序、?sort=-col 降序；非法字段回退到主键升序保证分页稳定。
+	// 追加主键作为次序（tiebreaker）：否则按非唯一列（如 status）翻页时，
+	// 同值行的相对顺序不确定，可能重复/漏行。
 	desc := strings.HasPrefix(p.Sort, "-")
 	sortName := strings.TrimPrefix(p.Sort, "-")
-	order := a.info.PK.Column
 	if f := a.info.LookupField(sortName); sortName != "" && f != nil {
-		order = f.Column
+		order := f.Column
 		if desc {
 			order = "-" + order
 		}
+		if f.Column != a.info.PK.Column {
+			qs = qs.OrderBy(order, a.info.PK.Column)
+		} else {
+			qs = qs.OrderBy(order)
+		}
+	} else {
+		qs = qs.OrderBy(a.info.PK.Column)
 	}
-	qs = qs.OrderBy(order)
 
 	perPage := a.opts.PerPage
 	pages := int((total + int64(perPage) - 1) / int64(perPage))
