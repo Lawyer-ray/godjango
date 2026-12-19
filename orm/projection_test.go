@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // TestOnlyProjection 验证 .Only() 只取指定列 + 主键，其余字段保持零值。

@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"godjango/orm"
-	"godjango/testutil"
+	"github.com/Lawyer-ray/godjango/orm"
+	"github.com/Lawyer-ray/godjango/testutil"
 )
 
 // TestOpenReadWrite 验证读写分离：只读查询走 ReadPool，写与事务走主池。

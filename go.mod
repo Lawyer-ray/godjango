@@ -1,4 +1,4 @@
-module godjango
+module github.com/Lawyer-ray/godjango
 
 go 1.26.8
 

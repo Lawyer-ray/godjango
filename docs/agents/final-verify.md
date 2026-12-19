@@ -1,12 +1,12 @@
 # 最终验证记录（final-verify）
 
-> 日期：2026-12-19 · 仓库：`/home/huangsong/Downloads/Coding/AI/godjango` · Go 1.26.8 · PostgreSQL 18
+> 日期：2026-12-19 · 仓库：`github.com/Lawyer-ray/godjango` · Go 1.26.8 · PostgreSQL 18
 
 ## 结论表
 
 | # | Success criteria | 结论 | 证据 |
 |---|---|---|---|
-| 1 | 仓库 git init、中文规范提交、`git status` 干净、模块 `godjango` 可编译 | ✅ | `git log --oneline` 15 条（首条 6588e70 → 最新 f37df5c），`git status --porcelain` 0 行，`go.mod` 首行 `module godjango`，`go build ./...` OK |
+| 1 | 仓库 git init、中文规范提交、`git status` 干净、模块 `github.com/Lawyer-ray/godjango` 可编译 | ✅ | `git log --oneline` 15 条（首条 6588e70 → 最新 f37df5c），`git status --porcelain` 0 行，`go.mod` 首行 `module godjango`，`go build ./...` OK |
 | 2 | `go build ./...`、`go vet ./...` 零错误；`go test ./... -race` 0 失败；核心包覆盖率 ≥ 70% | ✅ | 见下方「原始输出」；7 个测试包全 `ok`；核心 7 包合计 78.0%，逐包 77.8/92.4/76.7/84.4/72.4/94.9/88.8 |
 | 3 | `cmd/demo` 一条命令演示全部能力 | ✅ | `go run ./cmd/demo` 57 行输出、exit 0，9 个小节逐项 ✓（见下方「demo 输出」） |
 | 4 | `go test -bench=. -benchmem ./...` 产出写入 `docs/BENCH.md` | ✅ | `docs/BENCH.md` 67 行，7 个基准原始输出 + SSE 压测 + 覆盖率表 |

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // TestFExpressionInFilter 验证 F() 表达式可用于过滤条件右侧（列与列比较）。

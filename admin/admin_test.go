@@ -12,13 +12,18 @@ import (
 	"testing"
 	"time"
 
-	"godjango/admin"
-	"godjango/auth"
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/admin"
+	"github.com/Lawyer-ray/godjango/auth"
+	"github.com/Lawyer-ray/godjango/orm"
+	"github.com/Lawyer-ray/godjango/testutil"
 )
 
-// testDSN 指向 admin 切片专用测试库（与其它切片不共享表）。
-const testDSN = "postgres:///godjango_test_admin?host=/var/run/postgresql"
+// testDSN 返回 admin 切片测试库连接串：优先环境变量 GODJANGO_TEST_ADMIN_DSN，
+// 默认连本机 Unix socket 的 godjango_test_admin（与其它切片不共享表）。
+func testDSN() string {
+	return testutil.DSN("GODJANGO_TEST_ADMIN_DSN",
+		"postgres:///godjango_test_admin?host=/var/run/postgresql")
+}
 
 // testTable 是本测试专用的表名（统一 gj_admin_ 前缀）。
 const testTable = "gj_admin_posts"
@@ -39,7 +44,7 @@ func (AdminPost) TableName() string { return testTable }
 // openTestDB 打开 admin 切片测试库。
 func openTestDB(t *testing.T) *orm.DB {
 	t.Helper()
-	db, err := orm.Open(context.Background(), testDSN)
+	db, err := orm.Open(context.Background(), testDSN())
 	if err != nil {
 		t.Fatalf("连接 admin 测试库失败: %v", err)
 	}

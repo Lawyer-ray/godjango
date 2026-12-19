@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"godjango/signals"
-	"godjango/testutil"
+	"github.com/Lawyer-ray/godjango/signals"
+	"github.com/Lawyer-ray/godjango/testutil"
 )
 
 // TestPGTransportCrossProcess 模拟两个进程：t2 发出的事件要能经 PG NOTIFY

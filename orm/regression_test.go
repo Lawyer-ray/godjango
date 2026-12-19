@@ -5,8 +5,8 @@ import (
 	"sync"
 	"testing"
 
-	"godjango/orm"
-	"godjango/testutil"
+	"github.com/Lawyer-ray/godjango/orm"
+	"github.com/Lawyer-ray/godjango/testutil"
 )
 
 // TestConcurrentNewQuerySet 是复核盲区 1：DB.Register/Models 并发安全。

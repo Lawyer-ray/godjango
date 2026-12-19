@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // Op 是一对可逆的 SQL 操作：Up 用于正向应用，Down 用于回退；

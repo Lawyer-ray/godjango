@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"godjango/orm"
-	"godjango/testutil"
+	"github.com/Lawyer-ray/godjango/orm"
+	"github.com/Lawyer-ray/godjango/testutil"
 )
 
 type User struct {

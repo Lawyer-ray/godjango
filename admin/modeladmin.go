@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"strings"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // ValidationError 表示表单校验或写入失败：路由层以 400 渲染页面并回显错误。

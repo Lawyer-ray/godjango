@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // MigrationsTable 是记录已应用迁移的表名；快照读取时会排除它。

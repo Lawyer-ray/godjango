@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"godjango/orm"
-	"godjango/testutil"
+	"github.com/Lawyer-ray/godjango/orm"
+	"github.com/Lawyer-ray/godjango/testutil"
 )
 
 // benchUser 是基准专用的独立模型，避免与 orm_test 的 User（表 gj_users）互相干扰。

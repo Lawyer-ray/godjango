@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // gjMigSample 是纯单元测试用的模型，覆盖所有被映射的字段类型。

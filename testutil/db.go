@@ -10,18 +10,23 @@ import (
 	"os"
 	"testing"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // DefaultTestDSN 是 godjango_test 的默认连接串（Unix socket peer 认证）。
 const DefaultTestDSN = "postgres:///godjango_test?host=/var/run/postgresql"
 
-// TestDSN 返回测试库连接串（环境变量优先）。
-func TestDSN() string {
-	if v := os.Getenv("GODJANGO_TEST_DSN"); v != "" {
+// DSN 解析数据库连接串：环境变量 env 非空时优先，否则返回 fallback。
+func DSN(env, fallback string) string {
+	if v := os.Getenv(env); v != "" {
 		return v
 	}
-	return DefaultTestDSN
+	return fallback
+}
+
+// TestDSN 返回测试库连接串（环境变量 GODJANGO_TEST_DSN 优先）。
+func TestDSN() string {
+	return DSN("GODJANGO_TEST_DSN", DefaultTestDSN)
 }
 
 // OpenTestDB 打开测试库连接池；失败则让当前测试立即失败。

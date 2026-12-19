@@ -7,7 +7,7 @@ import (
 	"context"
 	"fmt"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // 任务状态取值（gj_jobs.status）。

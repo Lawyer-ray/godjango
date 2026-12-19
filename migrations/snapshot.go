@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // Column 是迁移比较用的一列：目标（或真实）PG 类型 + 约束 + 默认值。

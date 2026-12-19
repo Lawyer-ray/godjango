@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"godjango/orm"
-	"godjango/testutil"
+	"github.com/Lawyer-ray/godjango/orm"
+	"github.com/Lawyer-ray/godjango/testutil"
 )
 
 // Country / Author2 / Book2 用于三层嵌套预取测试（Book2 → Author2 → Country）。

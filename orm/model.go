@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"godjango/signals"
+	"github.com/Lawyer-ray/godjango/signals"
 )
 
 // SaveMode 表示 Save 的操作模式。

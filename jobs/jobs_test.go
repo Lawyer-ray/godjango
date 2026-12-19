@@ -10,17 +10,21 @@ import (
 	"testing"
 	"time"
 
-	"godjango/orm"
-	"godjango/testutil"
+	"github.com/Lawyer-ray/godjango/orm"
+	"github.com/Lawyer-ray/godjango/testutil"
 )
 
-// testDSN 只连本机 PostgreSQL 的 godjango_test_jobs 库（Unix socket peer 认证）。
-const testDSN = "postgres:///godjango_test_jobs?host=/var/run/postgresql"
+// testDSN 返回 jobs 测试库连接串：优先环境变量 GODJANGO_TEST_JOBS_DSN，
+// 默认连本机 Unix socket 的 godjango_test_jobs（peer 认证），不触碰其他数据库。
+func testDSN() string {
+	return testutil.DSN("GODJANGO_TEST_JOBS_DSN",
+		"postgres:///godjango_test_jobs?host=/var/run/postgresql")
+}
 
 // openTestDB 打开 jobs 测试库。
 func openTestDB(t *testing.T) *orm.DB {
 	t.Helper()
-	db, err := orm.Open(context.Background(), testDSN)
+	db, err := orm.Open(context.Background(), testDSN())
 	if err != nil {
 		t.Fatalf("连接 jobs 测试库失败: %v", err)
 	}

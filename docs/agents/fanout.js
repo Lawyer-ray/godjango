@@ -5,9 +5,9 @@ const tasks = [
     key: "migrations",
     label: "实现 migrations 迁移系统",
     agent: "worker",
-    cwd: "/home/huangsong/Downloads/Coding/AI/godjango",
+    cwd: ".",
     options: { timeoutMs: 1500000, checkpointBeforeDeadlineMs: 120000 },
-    task: `你在 Go 项目 /home/huangsong/Downloads/Coding/AI/godjango（module godjango，Go 1.26.8，依赖 pgx v5.13.0）实现【迁移系统】切片。
+    task: `你在 Go 项目 godjango（module github.com/Lawyer-ray/godjango，Go 1.26.8，依赖 pgx v5.13.0）实现【迁移系统】切片。
 
 ## 先读这些文件（只读）
 - orm/meta.go（Meta/Field 元数据：Table/Fields/PK/Kind（KindScalar/KindJSON/KindFK）/Auto/Nullable/Unique/Column/Type）
@@ -45,9 +45,9 @@ migrations/ 目录（新建）。禁止改 orm/、testutil/、auth/、cmd/、go.
     key: "admin",
     label: "实现 admin 自动 CRUD 后台",
     agent: "worker",
-    cwd: "/home/huangsong/Downloads/Coding/AI/godjango",
+    cwd: ".",
     options: { timeoutMs: 1500000, checkpointBeforeDeadlineMs: 120000 },
-    task: `你在 Go 项目 /home/huangsong/Downloads/Coding/AI/godjango（module godjango，Go 1.26.8，依赖 pgx v5.13.0）实现【admin 反射自动 CRUD 后台】切片。
+    task: `你在 Go 项目 godjango（module github.com/Lawyer-ray/godjango，Go 1.26.8，依赖 pgx v5.13.0）实现【admin 反射自动 CRUD 后台】切片。
 
 ## 先读这些文件（只读）
 - orm/meta.go（Meta/Field：GoName/Column/Type/Kind/PK/Auto/Unique/Nullable/HasDefault/Default/AutoNow/AutoNowAdd）
@@ -84,9 +84,9 @@ admin/ 目录（新建）。禁止改 orm/、testutil/、auth/、jobs/、sse/、
     key: "auth-signals",
     label: "实现 auth 会话权限与 signals 事件总线",
     agent: "worker",
-    cwd: "/home/huangsong/Downloads/Coding/AI/godjango",
+    cwd: ".",
     options: { timeoutMs: 1500000, checkpointBeforeDeadlineMs: 120000 },
-    task: `你在 Go 项目 /home/huangsong/Downloads/Coding/AI/godjango（module godjango，Go 1.26.8，依赖 pgx v5.13.0 + golang.org/x/crypto 已在 go.mod）实现【auth 会话/权限 + signals 事件总线】切片。
+    task: `你在 Go 项目 godjango（module github.com/Lawyer-ray/godjango，Go 1.26.8，依赖 pgx v5.13.0 + golang.org/x/crypto 已在 go.mod）实现【auth 会话/权限 + signals 事件总线】切片。
 
 ## 先读这些文件
 - auth/password.go（已有：HashPassword/VerifyPassword）
@@ -116,9 +116,9 @@ auth/ 下除 password.go 外的新文件，以及 signals/ 目录（新建）。
     key: "jobs",
     label: "实现 jobs 任务队列",
     agent: "worker",
-    cwd: "/home/huangsong/Downloads/Coding/AI/godjango",
+    cwd: ".",
     options: { timeoutMs: 1800000, checkpointBeforeDeadlineMs: 120000 },
-    task: `你在 Go 项目 /home/huangsong/Downloads/Coding/AI/godjango（module godjango，Go 1.26.8，pgx v5.13.0）实现【jobs 任务队列】切片：PostgreSQL 驱动的异步任务（重试+唯一约束+cron）。
+    task: `你在 Go 项目 godjango（module github.com/Lawyer-ray/godjango，Go 1.26.8，pgx v5.13.0）实现【jobs 任务队列】切片：PostgreSQL 驱动的异步任务（重试+唯一约束+cron）。
 
 ## 先读这些文件（只读）
 - orm/db.go（orm.DB.Pool、orm.Execer、Transaction）
@@ -148,9 +148,9 @@ jobs/ 目录（新建）。禁止改 orm/、testutil/、admin/、auth/、signals
     key: "sse",
     label: "实现 sse 端点与 1000 并发压测脚本",
     agent: "worker",
-    cwd: "/home/huangsong/Downloads/Coding/AI/godjango",
+    cwd: ".",
     options: { timeoutMs: 1500000, checkpointBeforeDeadlineMs: 120000 },
-    task: `你在 Go 项目 /home/huangsong/Downloads/Coding/AI/godjango（module godjango，Go 1.26.8）实现【SSE 长连接端点 + 1000 并发压测脚本】切片。
+    task: `你在 Go 项目 godjango（module github.com/Lawyer-ray/godjango，Go 1.26.8）实现【SSE 长连接端点 + 1000 并发压测脚本】切片。
 
 ## 你的可写范围（仅此）
 sse/ 目录（新建）和 scripts/ssebench/（新建）。禁止改 orm/、testutil/、admin/、auth/、signals/、jobs/、cmd/、go.mod、go.sum。不要运行 go mod tidy，只用标准库（net/http、encoding/json、time、sync 等）。

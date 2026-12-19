@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // TestTransactionCtxPropagates 验证 TransactionCtx 内直接调用普通 orm API

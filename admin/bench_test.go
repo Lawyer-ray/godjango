@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"godjango/admin"
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/admin"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // benchPost 是 Admin 渲染基准专用模型（表 gj_admin_bench）。
@@ -26,7 +26,7 @@ func (benchPost) TableName() string { return "gj_admin_bench" }
 // 连 godjango_test_admin 库；建表/种子在 b.ResetTimer 之前完成，不计入基准。
 func BenchmarkAdminListRender(b *testing.B) {
 	ctx := context.Background()
-	db, err := orm.Open(ctx, testDSN)
+	db, err := orm.Open(ctx, testDSN())
 	if err != nil {
 		b.Skipf("无法连接 admin 测试库: %v", err)
 	}

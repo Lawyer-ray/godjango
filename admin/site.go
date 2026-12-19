@@ -26,8 +26,8 @@ import (
 	"strings"
 	"sync"
 
-	"godjango/auth"
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/auth"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // Options 描述一个模型在后台的展示与交互配置。

@@ -7,11 +7,16 @@ import (
 	"testing"
 	"time"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
+	"github.com/Lawyer-ray/godjango/testutil"
 )
 
-// testDSN 是本包测试专用库（Unix socket peer 认证），不触碰其他数据库。
-const testDSN = "postgres:///godjango_test_migrations?host=/var/run/postgresql"
+// testDSN 返回本包测试专用库连接串：优先环境变量 GODJANGO_TEST_MIGRATIONS_DSN，
+// 默认连本机 Unix socket 的 godjango_test_migrations（peer 认证），不触碰其他数据库。
+func testDSN() string {
+	return testutil.DSN("GODJANGO_TEST_MIGRATIONS_DSN",
+		"postgres:///godjango_test_migrations?host=/var/run/postgresql")
+}
 
 // gjMigWidget 是迁移流程测试的初始模型。
 type gjMigWidget struct {
@@ -43,9 +48,10 @@ func (gjMigWidgetV2) TableName() string { return "gj_mig_widgets" }
 // openTestDB 连接测试专用库。
 func openTestDB(t *testing.T) *orm.DB {
 	t.Helper()
-	db, err := orm.Open(context.Background(), testDSN)
+	dsn := testDSN()
+	db, err := orm.Open(context.Background(), dsn)
 	if err != nil {
-		t.Fatalf("连接测试库 %s 失败: %v", testDSN, err)
+		t.Fatalf("连接测试库 %s 失败: %v", dsn, err)
 	}
 	t.Cleanup(db.Close)
 	return db

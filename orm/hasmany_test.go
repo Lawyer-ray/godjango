@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // Country / Author2 / Book2 已在 prefetch_nested_test.go 定义（gj_countries / gj_authors2 / gj_books2）。

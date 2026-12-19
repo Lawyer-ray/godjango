@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"godjango/orm"
+	"github.com/Lawyer-ray/godjango/orm"
 )
 
 // timeType 用于识别 time.Time 字段（自动时间列在表单里也按时间文本处理）。

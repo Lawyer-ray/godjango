@@ -22,13 +22,13 @@ import (
 	"strings"
 	"time"
 
-	"godjango/admin"
-	"godjango/auth"
-	"godjango/jobs"
-	"godjango/migrations"
-	"godjango/orm"
-	"godjango/signals"
-	"godjango/sse"
+	"github.com/Lawyer-ray/godjango/admin"
+	"github.com/Lawyer-ray/godjango/auth"
+	"github.com/Lawyer-ray/godjango/jobs"
+	"github.com/Lawyer-ray/godjango/migrations"
+	"github.com/Lawyer-ray/godjango/orm"
+	"github.com/Lawyer-ray/godjango/signals"
+	"github.com/Lawyer-ray/godjango/sse"
 )
 
 // Author / Post 是演示用模型（统一 gj_demo_ 前缀，避免撞测试表）。

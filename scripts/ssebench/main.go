@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"godjango/sse"
+	"github.com/Lawyer-ray/godjango/sse"
 )
 
 func main() {
