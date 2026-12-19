@@ -41,6 +41,52 @@ func Diff(from, to *Snapshot) []Op {
 			ops = append(ops, diffTable(fromTbl, toTbl)...)
 		}
 	}
+	// 外键在全部表/列变更之后统一处理：ADD CONSTRAINT ... REFERENCES 要求
+	// 被引用表已存在，所以不能让它在 CREATE TABLE 同一轮里发。
+	ops = append(ops, diffForeignKeys(from, to)...)
+	return ops
+}
+
+// diffForeignKeys 比较两个快照的外键。只在被引用表也出现在对应快照里时才发 Op：
+// 模型快照常带 fk= 标签但并未把被引用表纳入本次迁移（如只迁移一张表），
+// 此时不能凭空发 DROP CONSTRAINT，否则幂等性被破坏。
+func diffForeignKeys(from, to *Snapshot) []Op {
+	ops := []Op{}
+	for _, tblName := range sortedTableNames(from.Tables, to.Tables) {
+		fromTbl := from.Tables[tblName]
+		toTbl := to.Tables[tblName]
+		for _, colName := range sortedColumnNames(fromTbl.Columns, toTbl.Columns) {
+			fromCol, inFrom := fromTbl.Columns[colName]
+			toCol, inTo := toTbl.Columns[colName]
+			if !inFrom || !inTo {
+				continue // 加列列仅在 ADD COLUMN 时表达，不做 FK 比较
+			}
+			if fromCol.FKTable == toCol.FKTable && fromCol.FKColumn == toCol.FKColumn {
+				continue
+			}
+			qt := orm.QuoteIdent(tblName)
+			qc := orm.QuoteIdent(colName)
+			fkName := orm.QuoteIdent(fkConstraintName(tblName, colName))
+			// 删旧 FK：只有旧快照里被引用表也存在时才代表“库里真的有这个约束”。
+			if fromCol.FKTable != "" {
+				if _, ok := from.Tables[fromCol.FKTable]; ok {
+					ops = append(ops, Op{
+						Up:   fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", qt, fkName),
+						Down: fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)", qt, fkName, qc, orm.QuoteIdent(fromCol.FKTable), orm.QuoteIdent(fromCol.FKColumn)),
+					})
+				}
+			}
+			// 加新 FK：目标快照里被引用表存在才加（否则会指向一张不存在的表）。
+			if toCol.FKTable != "" {
+				if _, ok := to.Tables[toCol.FKTable]; ok {
+					ops = append(ops, Op{
+						Up:   fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s (%s)", qt, fkName, qc, orm.QuoteIdent(toCol.FKTable), orm.QuoteIdent(toCol.FKColumn)),
+						Down: fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", qt, fkName),
+					})
+				}
+			}
+		}
+	}
 	return ops
 }
 
@@ -72,11 +118,8 @@ func diffTable(from, to Table) []Op {
 	return ops
 }
 
-// diffColumn 比较同一列，按 主键 → 类型 → NOT NULL → UNIQUE → 默认值 的顺序输出 Op。
-//
-// Auto（serial/bigserial 自增位）目前不单独比较：模型快照的 Auto 位对应 bigserial 类型，
-// DB 快照里是 bigint + nextval 默认值，两边靠 canonicalType 折叠为同一类型，
-// 改 Auto 位（serial↔bigint 切换）属于 DESIGN §9 记录的已知缺口。
+// diffColumn 比较同一列，按 主键 → 类型 → NOT NULL → UNIQUE → 索引 → Auto → 默认值 的顺序输出 Op。
+// 外键比较在 Diff 层的 diffForeignKeys 做（需要看整个快照判断被引用表是否存在）。
 func diffColumn(tblName string, from, to Column) []Op {
 	ops := []Op{}
 	qt := orm.QuoteIdent(tblName)
@@ -128,6 +171,40 @@ func diffColumn(tblName string, from, to Column) []Op {
 			ops = append(ops, Op{
 				Up:   fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", qt, constraint),
 				Down: fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s UNIQUE (%s)", qt, constraint, qc),
+			})
+		}
+	}
+	// 普通索引变更：名字不同也要重建（索引重命名 = DROP + CREATE）。
+	if from.IndexName != to.IndexName {
+		if from.IndexName != "" {
+			oldIdx := orm.QuoteIdent(from.IndexName)
+			ops = append(ops, Op{
+				Up:   fmt.Sprintf("DROP INDEX %s", oldIdx),
+				Down: fmt.Sprintf("CREATE INDEX %s ON %s (%s)", oldIdx, qt, qc),
+			})
+		}
+		if to.IndexName != "" {
+			newIdx := orm.QuoteIdent(to.IndexName)
+			ops = append(ops, Op{
+				Up:   fmt.Sprintf("CREATE INDEX %s ON %s (%s)", newIdx, qt, qc),
+				Down: fmt.Sprintf("DROP INDEX %s", newIdx),
+			})
+		}
+	}
+	// Auto 位变更（serial ↔ bigint）：模型快照的 Auto 列写 bigserial，DB 快照里是 bigint + nextval，
+	// 两边 canonicalType 折叠为同一类型，所以靠 Auto 位单独比较。
+	if from.Auto != to.Auto && canonicalType(from.Type) == canonicalType(to.Type) {
+		if to.Auto {
+			// bigint → bigserial：改列类型为 bigserial（PG 会自动建序列 + 默认值）。
+			ops = append(ops, Op{
+				Up:   fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE bigserial", qt, qc),
+				Down: fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s TYPE bigint", qt, qc),
+			})
+		} else {
+			// bigserial → bigint：删除序列默认值（序列对象留给运维手动 DROP，不莽删）。
+			ops = append(ops, Op{
+				Up:   fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT", qt, qc),
+				Down: fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT nextval('%s_%s_seq')", qt, qc, tblName, to.Name),
 			})
 		}
 	}
@@ -220,6 +297,16 @@ func columnDDL(c Column) string {
 // 这样建表时的内联 UNIQUE 与后续 ADD/DROP CONSTRAINT 用的是同一个名字。
 func uniqueConstraintName(table, column string) string {
 	return table + "_" + column + "_key"
+}
+
+// indexName 返回单列普通索引的默认命名（与建表时 CREATE INDEX 的命名一致）。
+func indexName(table, column string) string {
+	return table + "_" + column + "_idx"
+}
+
+// fkConstraintName 返回外键约束的默认命名（建表/加列时用的名字）。
+func fkConstraintName(table, column string) string {
+	return table + "_" + column + "_fkey"
 }
 
 // canonicalType 只收敛「真正等价」的类型别名，保留整型宽度与长度/精度修饰。

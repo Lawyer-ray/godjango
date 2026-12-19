@@ -273,3 +273,142 @@ func TestNormalizeDefault(t *testing.T) {
 		}
 	}
 }
+
+// TestDiffForeignKey 验证外键变更：从无到有、从有到无、换目标表。
+func TestDiffForeignKey(t *testing.T) {
+	makeSnap := func(fkTable, fkCol string) *Snapshot {
+		return &Snapshot{Tables: map[string]Table{
+			"gj_mig_owners": {Name: "gj_mig_owners", Columns: map[string]Column{
+				"id": {Name: "id", Type: "bigint", PK: true},
+			}},
+			"gj_mig_items": {Name: "gj_mig_items", Columns: map[string]Column{
+				"id":       {Name: "id", Type: "bigint", PK: true},
+				"owner_id": {Name: "owner_id", Type: "bigint", Nullable: true, FKTable: fkTable, FKColumn: fkCol},
+			}},
+		}}
+	}
+	// 无 FK → 有 FK
+	ops := Diff(makeSnap("", ""), makeSnap("gj_mig_owners", "id"))
+	if len(ops) != 1 {
+		t.Fatalf("加外键应产出 1 个 Op，实际 %d: %+v", len(ops), ops)
+	}
+	if !strings.Contains(ops[0].Up, "ADD CONSTRAINT") || !strings.Contains(ops[0].Up, "FOREIGN KEY") ||
+		!strings.Contains(ops[0].Up, "REFERENCES \"gj_mig_owners\"") {
+		t.Errorf("加外键 SQL 不对: %s", ops[0].Up)
+	}
+	if !strings.Contains(ops[0].Down, "DROP CONSTRAINT") {
+		t.Errorf("加外键的回退应为 DROP CONSTRAINT: %s", ops[0].Down)
+	}
+	// 有 FK → 无 FK
+	ops = Diff(makeSnap("gj_mig_owners", "id"), makeSnap("", ""))
+	if len(ops) != 1 || !strings.Contains(ops[0].Up, "DROP CONSTRAINT") {
+		t.Errorf("删外键应产出 DROP CONSTRAINT: %+v", ops)
+	}
+	// FK 换目标表
+	ops = Diff(makeSnap("gj_mig_owners", "id"), makeSnap("gj_mig_other", "id"))
+	if len(ops) != 2 { // 先 DROP 旧约束，再 ADD 新约束（但 gj_mig_other 不在快照里 → 只有 DROP）
+		if len(ops) != 1 {
+			t.Fatalf("换目标表应产出 1-2 个 Op，实际 %d: %+v", len(ops), ops)
+		}
+	}
+	// 幂等：同一快照 diff 应为空
+	if ops := Diff(makeSnap("gj_mig_owners", "id"), makeSnap("gj_mig_owners", "id")); len(ops) != 0 {
+		t.Errorf("相同外键不应产生 Op: %+v", ops)
+	}
+}
+
+// TestDiffFKOnlyWhenReferencedTablePresent 验证：外键引用表不在快照中时不发 Op
+// （模型快照带 fk= 标签但没把被引用表纳入本次迁移时，Diff 必须无差异）。
+func TestDiffFKOnlyWhenReferencedTablePresent(t *testing.T) {
+	noOwners := &Snapshot{Tables: map[string]Table{
+		"gj_mig_items": {Name: "gj_mig_items", Columns: map[string]Column{
+			"id":       {Name: "id", Type: "bigint", PK: true},
+			"owner_id": {Name: "owner_id", Type: "bigint", Nullable: true, FKTable: "gj_mig_owners", FKColumn: "id"},
+		}},
+	}}
+	if ops := Diff(noOwners, noOwners); len(ops) != 0 {
+		t.Errorf("被引用表不在快照中时不应发 FK Op: %+v", ops)
+	}
+	// 加列时不做 FK 比较（列本身就会 ADD COLUMN）
+	empty := &Snapshot{Tables: map[string]Table{
+		"gj_mig_items": {Name: "gj_mig_items", Columns: map[string]Column{
+			"id": {Name: "id", Type: "bigint", PK: true},
+		}},
+	}}
+	if ops := Diff(empty, noOwners); len(ops) != 1 || !strings.Contains(ops[0].Up, "ADD COLUMN") {
+		t.Errorf("加带 FK 标签的列应只发 ADD COLUMN: %+v", ops)
+	}
+}
+
+// TestDiffIndex 验证普通索引的创建/删除/改名（DROP+CREATE）。
+func TestDiffIndex(t *testing.T) {
+	base := func(idxName string) *Snapshot {
+		return &Snapshot{Tables: map[string]Table{
+			"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+				"id":   {Name: "id", Type: "bigint", PK: true},
+				"code": {Name: "code", Type: "text", IndexName: idxName},
+			}},
+		}}
+	}
+	// 无索引 → 有索引
+	ops := Diff(base(""), base("gj_mig_t_code_idx"))
+	if len(ops) != 1 || !strings.Contains(ops[0].Up, "CREATE INDEX") {
+		t.Fatalf("加索引应产出 CREATE INDEX: %+v", ops)
+	}
+	if !strings.Contains(ops[0].Down, "DROP INDEX") {
+		t.Errorf("加索引的回退应为 DROP INDEX: %s", ops[0].Down)
+	}
+	// 有索引 → 无索引
+	ops = Diff(base("gj_mig_t_code_idx"), base(""))
+	if len(ops) != 1 || !strings.Contains(ops[0].Up, "DROP INDEX") {
+		t.Fatalf("删索引应产出 DROP INDEX: %+v", ops)
+	}
+	// 索引改名：DROP 旧 + CREATE 新
+	ops = Diff(base("gj_mig_t_code_idx"), base("gj_mig_t_code_new_idx"))
+	if len(ops) != 2 {
+		t.Fatalf("索引改名应产出 2 个 Op（DROP+CREATE），实际 %d: %+v", len(ops), ops)
+	}
+	if !strings.Contains(ops[0].Up, "DROP INDEX") || !strings.Contains(ops[1].Up, "CREATE INDEX") {
+		t.Errorf("索引改名的 Op 顺序不对: %+v", ops)
+	}
+	// 幂等
+	if ops := Diff(base("gj_mig_t_code_idx"), base("gj_mig_t_code_idx")); len(ops) != 0 {
+		t.Errorf("同名索引不应产生 Op: %+v", ops)
+	}
+}
+
+// TestDiffAutoBit 验证 Auto 位变更（serial ↔ bigint）生成 Op。
+func TestDiffAutoBit(t *testing.T) {
+	from := &Snapshot{Tables: map[string]Table{
+		"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+			"id": {Name: "id", Type: "bigint", PK: true, Auto: false},
+		}},
+	}}
+	to := &Snapshot{Tables: map[string]Table{
+		"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+			"id": {Name: "id", Type: "bigint", PK: true, Auto: true},
+		}},
+	}}
+	ops := Diff(from, to)
+	if len(ops) != 1 {
+		t.Fatalf("Auto 位变更应产出 1 个 Op，实际 %d: %+v", len(ops), ops)
+	}
+	if !strings.Contains(ops[0].Up, "TYPE bigserial") {
+		t.Errorf("bigint→bigserial 的 SQL 不对: %s", ops[0].Up)
+	}
+	// 反向
+	ops = Diff(to, from)
+	if len(ops) != 1 || !strings.Contains(ops[0].Up, "DROP DEFAULT") {
+		t.Errorf("bigserial→bigint 应 DROP DEFAULT: %+v", ops)
+	}
+	// 类型不同时只走类型变更分支，不叠加 Auto 位 Op（canonicalType 也不同）
+	mixed := &Snapshot{Tables: map[string]Table{
+		"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+			"id": {Name: "id", Type: "smallint", PK: true, Auto: true},
+		}},
+	}}
+	ops = Diff(from, mixed)
+	if len(ops) != 1 || !strings.Contains(ops[0].Up, "TYPE smallint") {
+		t.Errorf("类型变更 + Auto 位同变时只应出 1 个 TYPE Op: %+v", ops)
+	}
+}

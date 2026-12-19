@@ -45,6 +45,7 @@ type Field struct {
 	AutoNow    bool // 每次 Save 填当前时间
 	FKTable    string
 	FKColumn   string
+	Index      bool // 单列普通索引（tag: index）
 }
 
 // Meta 是一个模型的反射元数据。
@@ -141,6 +142,8 @@ func buildMeta(t reflect.Type) (*Meta, error) {
 					f.Auto = true
 				case part == "unique":
 					f.Unique = true
+				case part == "index":
+					f.Index = true
 				case part == "null":
 					f.Nullable = true
 				case part == "json":

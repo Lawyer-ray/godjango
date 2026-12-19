@@ -19,6 +19,12 @@ type Column struct {
 	PK       bool
 	Auto     bool
 	Default  string
+	// FKTable/FKColumn 是外键指向的表与列；FKTable 为空表示非外键列。
+	FKTable  string
+	FKColumn string
+	// IndexName 是单列普通索引名（非唯一、非主键）；空表示无索引。
+	// 默认命名为 <table>_<col>_idx；与 DB 读回的名字不同时会生成 DROP+CREATE（索引重命名）。
+	IndexName string
 }
 
 // Table 是一张表的列集合，键为列名。
@@ -43,7 +49,7 @@ func SnapshotFromModels(models []*orm.Meta) *Snapshot {
 	for _, m := range models {
 		tbl := Table{Name: m.Table, Columns: make(map[string]Column, len(m.Fields))}
 		for _, f := range m.Fields {
-			tbl.Columns[f.Column] = Column{
+			col := Column{
 				Name: f.Column,
 				Type: pgTypeOf(f),
 				// 主键隐含 NOT NULL
@@ -53,6 +59,14 @@ func SnapshotFromModels(models []*orm.Meta) *Snapshot {
 				Auto:     f.Auto,
 				Default:  f.Default,
 			}
+			if f.Kind == orm.KindFK {
+				col.FKTable = f.FKTable
+				col.FKColumn = f.FKColumn
+			}
+			if f.Index {
+				col.IndexName = indexName(tbl.Name, f.Column)
+			}
+			tbl.Columns[f.Column] = col
 		}
 		snap.Tables[m.Table] = tbl
 	}
@@ -179,7 +193,113 @@ func SnapshotFromDB(ctx context.Context, e orm.Execer) (*Snapshot, error) {
 		}
 		snap.Tables[tblName] = tbl
 	}
+
+	// 外键：从 information_schema 读出指向的表/列。
+	fks, err := foreignKeys(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	for _, fk := range fks {
+		tbl, ok := snap.Tables[fk.table]
+		if !ok {
+			continue
+		}
+		col, ok := tbl.Columns[fk.column]
+		if !ok {
+			continue
+		}
+		col.FKTable = fk.refTable
+		col.FKColumn = fk.refColumn
+		tbl.Columns[fk.column] = col
+		snap.Tables[fk.table] = tbl
+	}
+
+	// 单独的单列普通索引（非唯一、非主键、非约束携带的）。
+	idxs, err := plainIndexNames(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range idxs {
+		tbl, ok := snap.Tables[x.table]
+		if !ok {
+			continue
+		}
+		col, ok := tbl.Columns[x.column]
+		if !ok {
+			continue
+		}
+		col.IndexName = x.name
+		tbl.Columns[x.column] = col
+		snap.Tables[x.table] = tbl
+	}
 	return snap, nil
+}
+
+// fkRef 是一条外键信息。
+type fkRef struct {
+	table, column, refTable, refColumn string
+}
+
+// foreignKeys 读取本 schema 下的 FOREIGN KEY 约束（列 → 被引用表.列）。
+func foreignKeys(ctx context.Context, e orm.Execer) ([]fkRef, error) {
+	rows, err := e.Query(ctx, `
+		SELECT tc.table_name, kcu.column_name, ccu.table_name, ccu.column_name
+		FROM information_schema.table_constraints tc
+		JOIN information_schema.key_column_usage kcu
+		  ON kcu.constraint_name = tc.constraint_name
+		 AND kcu.constraint_schema = tc.constraint_schema
+		JOIN information_schema.constraint_column_usage ccu
+		  ON ccu.constraint_name = tc.constraint_name
+		 AND ccu.constraint_schema = tc.constraint_schema
+		WHERE tc.constraint_type = 'FOREIGN KEY'
+		  AND tc.table_schema = current_schema()
+		  AND tc.table_name <> $1`, MigrationsTable)
+	if err != nil {
+		return nil, fmt.Errorf("migrations: 读取外键失败: %w", err)
+	}
+	defer rows.Close()
+	var out []fkRef
+	for rows.Next() {
+		var r fkRef
+		if err := rows.Scan(&r.table, &r.column, &r.refTable, &r.refColumn); err != nil {
+			return nil, fmt.Errorf("migrations: 扫描外键失败: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// plainIndexRef 是一条单列普通索引信息。
+type plainIndexRef struct{ table, column, name string }
+
+// plainIndexNames 读单列非唯一非主键普通索引（不含约束携带的索引）。
+func plainIndexNames(ctx context.Context, e orm.Execer) ([]plainIndexRef, error) {
+	rows, err := e.Query(ctx, `
+		SELECT c.relname, a.attname, ic.relname
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indrelid
+		JOIN pg_class ic ON ic.oid = i.indexrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+		WHERE n.nspname = current_schema()
+		  AND NOT i.indisprimary AND NOT i.indisunique
+		  AND i.indpred IS NULL
+		  AND array_length(i.indkey, 1) = 1
+		  AND c.relname <> $1
+		  AND NOT EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = i.indexrelid)`, MigrationsTable)
+	if err != nil {
+		return nil, fmt.Errorf("migrations: 读取索引失败: %w", err)
+	}
+	defer rows.Close()
+	var out []plainIndexRef
+	for rows.Next() {
+		var r plainIndexRef
+		if err := rows.Scan(&r.table, &r.column, &r.name); err != nil {
+			return nil, fmt.Errorf("migrations: 扫描索引失败: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // uniqueIndexColumns 读「单列全表唯一索引」覆盖的列（含 CREATE UNIQUE INDEX 建的）。
