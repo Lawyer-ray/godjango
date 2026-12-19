@@ -159,6 +159,14 @@ func compileLeaf(q Q, meta *Meta, args *[]any) (string, error) {
 	case "IS NOT NULL":
 		return col + " IS NOT NULL", nil
 	case "=", "<>", ">", ">=", "<", "<=":
+		// 右侧可以是普通值（占位符）或 Expr（如 orm.F("likes")、orm.F("views").Add(1)）。
+		if ex, isExpr := q.value.(Expr); isExpr {
+			rhs, err := ex.render(meta, args)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s %s %s", col, op, rhs), nil
+		}
 		*args = append(*args, q.value)
 		return fmt.Sprintf("%s %s $%d", col, op, len(*args)), nil
 	case "IN", "NOT IN":
