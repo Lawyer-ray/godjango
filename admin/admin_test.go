@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"godjango/admin"
+	"godjango/auth"
 	"godjango/orm"
 )
 
@@ -441,15 +443,15 @@ func TestListTableShape(t *testing.T) {
 	if !strings.Contains(body, "共 3 条") || !strings.Contains(body, "第 1/2 页") {
 		t.Errorf("组合查询的 Total/Pages 不对:\n%s", body)
 	}
-	// 表头：Columns(th/td 数) = ListDisplay 4 列 + 主键列 1 + 操作列 1 = 6 个 <th>。
+	// 表头：批量勾选列 1 + 主键列 1 + ListDisplay 4 列 + 操作列 1 = 7 个 <th>。
 	theadStart := strings.Index(body, "<thead>")
 	theadEnd := strings.Index(body, "</thead>")
 	if theadStart < 0 || theadEnd < 0 {
 		t.Fatalf("列表页缺 thead:\n%s", body)
 	}
 	ths := strings.Count(body[theadStart:theadEnd], "<th>")
-	if ths != 6 {
-		t.Errorf("表头 <th> 数 = %d，期望 6（PK + 4 展示列 + 操作）", ths)
+	if ths != 7 {
+		t.Errorf("表头 <th> 数 = %d，期望 7（勾选 + PK + 4 展示列 + 操作）", ths)
 	}
 	// 每行：td 数必须与表头一致（PK + Cells + 操作）。数第一行。
 	tbodyStart := strings.Index(body, "<tbody>")
@@ -463,11 +465,8 @@ func TestListTableShape(t *testing.T) {
 	}
 	row := body[tbodyStart+rowStart : tbodyStart+rowEnd]
 	tds := strings.Count(row, "<td>")
-	if tds != ths-1 { // <th> 操作列对应 <td> 操作列，所以 td 数 = th 数
-		// 实际上 td 数应等于 th 数：PK + 4 展示列 + 操作 = 6。
-		if tds != ths {
-			t.Errorf("首行 <td> 数 = %d，表头 <th> 数 = %d，两者应一致（防列错位）\n行=%s", tds, ths, row)
-		}
+	if tds != ths {
+		t.Errorf("首行 <td> 数 = %d，表头 <th> 数 = %d，两者应一致（防列错位）\n行=%s", tds, ths, row)
 	}
 	// 第一行应含 PK 值（修复前主键列未渲染）。
 	if !strings.Contains(row, "<td>") || strings.Contains(row, "<td></td>") {
@@ -522,4 +521,181 @@ func TestListInvalidFilterValueReturns400(t *testing.T) {
 		t.Errorf("非法筛选值状态码 = %d，期望 400\n%s", resp.StatusCode, body)
 	}
 	_ = srv
+}
+
+// TestAdminPermission 验证 Site.SetAuth 的权限校验：
+// 未登录 401；登录无权限 403；有权限 200；按 view/add/change/delete 分别校验。
+func TestAdminPermission(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	_, _ = db.Pool.Exec(ctx, `DROP TABLE IF EXISTS `+testTable)
+	_, _ = db.Pool.Exec(ctx, `CREATE TABLE `+testTable+` (
+		id bigserial PRIMARY KEY, title text NOT NULL, views bigint NOT NULL DEFAULT 0,
+		status text NOT NULL DEFAULT '', published boolean NOT NULL DEFAULT false,
+		meta jsonb NOT NULL DEFAULT '{}'::jsonb)`)
+	t.Cleanup(func() { _, _ = db.Pool.Exec(context.Background(), `DROP TABLE IF EXISTS `+testTable) })
+
+	site := admin.NewSite(db)
+	ma := admin.Register[AdminPost](site, admin.Options{
+		ListDisplay: []string{"title"}, PerPage: 2, Permission: "posts",
+	})
+	mg := auth.NewManager(auth.NewMemoryStore(), "gj_admin_perm", time.Hour)
+
+	// 登录路由（挂在同一个 mux 上，仅用于发 cookie）
+	mux := http.NewServeMux()
+	mux.Handle("/login", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := mg.Login(w, r, 7); err != nil {
+			http.Error(w, err.Error(), 500)
+		}
+	}))
+	mux.Handle("/admin/", site.Handler())
+	site.SetAuth(mg)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	// 未登录 → 401
+	resp, _ := doGet(t, srv, "/admin/"+testTable+"/")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("未登录状态码 = %d，期望 401", resp.StatusCode)
+	}
+
+	// 登录（拿 cookie）
+	jar, _ := cookiejar.New(nil)
+	cl := &http.Client{Jar: jar}
+	r0, err := cl.Get(srv.URL + "/login")
+	if err != nil || r0.StatusCode != 200 {
+		t.Fatalf("登录失败: err=%v resp=%v", err, r0)
+	}
+	r0.Body.Close()
+
+	// 已登录、无权限 → 403
+	resp, _ = client().Get(srv.URL + "/admin/" + testTable + "/")
+	// 注意上面的 resp 是未带 cookie 的 client；改用带 jar 的客户端
+	if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+		t.Errorf("无 cookie 请求状态码 = %d", resp.StatusCode)
+	}
+	resp2, body2 := doClientGet(t, cl, srv.URL+"/admin/"+testTable+"/")
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Errorf("已登录无权限状态码 = %d，期望 403\n%s", resp2.StatusCode, body2)
+	}
+
+	// 给 posts.view → 列表 200（但 add 仍 403）
+	mg.SetPermissions(7, "posts.view")
+	resp2, _ = doClientGet(t, cl, srv.URL+"/admin/"+testTable+"/")
+	if resp2.StatusCode != http.StatusOK {
+		t.Errorf("有 posts.view 状态码 = %d，期望 200", resp2.StatusCode)
+	}
+	resp2, _ = doClientGet(t, cl, srv.URL+"/admin/"+testTable+"/new/")
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Errorf("只有 view 时 /new/ 状态码 = %d，期望 403", resp2.StatusCode)
+	}
+	// 全部权限 → 列表 200
+	mg.SetPermissions(7, "posts.view", "posts.add", "posts.change", "posts.delete")
+	resp2, _ = doClientGet(t, cl, srv.URL+"/admin/"+testTable+"/new/")
+	if resp2.StatusCode != http.StatusOK {
+		t.Errorf("有 posts.add 时 /new/ 状态码 = %d，期望 200", resp2.StatusCode)
+	}
+	_ = ma
+}
+
+// doClientGet 用指定 client（带 cookie jar）发起 GET。
+func doClientGet(t *testing.T, cl *http.Client, url string) (*http.Response, string) {
+	t.Helper()
+	resp, err := cl.Get(url)
+	if err != nil {
+		t.Fatalf("GET %s 失败: %v", url, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+// TestBulkAction 验证列表页批量操作：delete_selected 与自定义 AddAction。
+func TestBulkAction(t *testing.T) {
+	db, srv := setupSite(t)
+	seed(t, db,
+		&AdminPost{Title: "A", Status: "draft"},
+		&AdminPost{Title: "B", Status: "draft"},
+		&AdminPost{Title: "C", Status: "draft"},
+	)
+
+	// 列表页应有批量表单与勾选框
+	_, body := doGet(t, srv, "/admin/"+testTable+"/")
+	if !strings.Contains(body, `id="bulk-form"`) || !strings.Contains(body, `name="pk"`) {
+		t.Errorf("列表页缺少批量操作表单/勾选框:\n%s", body)
+	}
+	if !strings.Contains(body, `value="delete_selected"`) {
+		t.Errorf("列表页缺少内置 delete_selected 选项:\n%s", body)
+	}
+
+	// 批量删除 2 条
+	csrf := csrfFor(t, srv, testTable)
+	form := url.Values{
+		"_csrf":  {csrf},
+		"action": {"delete_selected"},
+		"pk":     {"1", "2"},
+	}
+	resp, _ := doPostForm(t, srv, "/admin/"+testTable+"/action/", form)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("批量删除状态码 = %d，期望 303", resp.StatusCode)
+	}
+	if n := countPosts(t, db); n != 1 {
+		t.Errorf("批量删除 2 条后应剩 1 条，实际 %d", n)
+	}
+
+	// 未知 action → 400
+	form = url.Values{"_csrf": {csrf}, "action": {"nope"}, "pk": {"3"}}
+	resp, _ = doPostForm(t, srv, "/admin/"+testTable+"/action/", form)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("未知 action 状态码 = %d，期望 400", resp.StatusCode)
+	}
+	// 没选记录 → 400
+	form = url.Values{"_csrf": {csrf}, "action": {"delete_selected"}}
+	resp, _ = doPostForm(t, srv, "/admin/"+testTable+"/action/", form)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("未选记录状态码 = %d，期望 400", resp.StatusCode)
+	}
+}
+
+// TestBulkActionCustom 验证 AddAction 注册的自定义批量操作。
+func TestBulkActionCustom(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	_, _ = db.Pool.Exec(ctx, `DROP TABLE IF EXISTS `+testTable)
+	_, _ = db.Pool.Exec(ctx, `CREATE TABLE `+testTable+` (
+		id bigserial PRIMARY KEY, title text NOT NULL, views bigint NOT NULL DEFAULT 0,
+		status text NOT NULL DEFAULT '', published boolean NOT NULL DEFAULT false,
+		meta jsonb NOT NULL DEFAULT '{}'::jsonb)`)
+	t.Cleanup(func() { _, _ = db.Pool.Exec(context.Background(), `DROP TABLE IF EXISTS `+testTable) })
+
+	site := admin.NewSite(db)
+	ma := admin.Register[AdminPost](site, admin.Options{ListDisplay: []string{"title"}, PerPage: 10})
+	var gotIDs []int64
+	ma.AddAction("count", "统计所选", func(ctx context.Context, db *orm.DB, items []AdminPost) error {
+		for _, it := range items {
+			gotIDs = append(gotIDs, it.ID)
+		}
+		return nil
+	})
+	seed(t, db,
+		&AdminPost{Title: "A", Status: "draft"},
+		&AdminPost{Title: "B", Status: "draft"},
+	)
+	srv := httptest.NewServer(site.Handler())
+	t.Cleanup(srv.Close)
+
+	_, body := doGet(t, srv, "/admin/"+testTable+"/")
+	if !strings.Contains(body, `value="count"`) {
+		t.Errorf("列表页缺少自定义 action:\n%s", body)
+	}
+	csrf := csrfFor(t, srv, testTable)
+	resp, _ := doPostForm(t, srv, "/admin/"+testTable+"/action/", url.Values{
+		"_csrf": {csrf}, "action": {"count"}, "pk": {"1", "2"},
+	})
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("自定义批量操作状态码 = %d，期望 303", resp.StatusCode)
+	}
+	if len(gotIDs) != 2 {
+		t.Errorf("自定义 action 收到 %d 个选中项，期望 2: %v", len(gotIDs), gotIDs)
+	}
 }

@@ -16,13 +16,20 @@ const listTemplate = `{{define "list"}}<!doctype html>
 {{range .Filters}} <label>{{.Name}} <input type="text" name="{{.Name}}" value="{{.Value}}"></label>{{end}}
 <button type="submit">查询</button>
 </form>
+{{if .Actions}}<form id="bulk-form" method="post" action="{{.Base}}action/">
+<input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+<label>批量操作 <select name="action">{{range .Actions}}<option value="{{.Name}}">{{.Label}}</option>{{end}}</select></label>
+<button type="submit">执行</button>
+</form>{{end}}
 <table border="1" cellpadding="4" cellspacing="0">
 <thead><tr>
+{{if .Actions}}<th>选</th>{{end}}
 {{range .Columns}}<th><a href="{{.AscURL}}">{{.Name}}</a> <a href="{{.DescURL}}" title="降序">↓</a></th>{{end}}
 <th>操作</th>
 </tr></thead>
 <tbody>
 {{range .Rows}}<tr>
+{{if $.Actions}}<td><input type="checkbox" name="pk" value="{{.PK}}" form="bulk-form"></td>{{end}}
 <td>{{.PK}}</td>
 {{range .Cells}}<td>{{.}}</td>{{end}}
 <td><a href="{{$.Base}}{{.PKURL}}/change/">编辑</a>

@@ -56,6 +56,21 @@ type resource interface {
 	create(ctx context.Context, vals map[string]string) (string, error)
 	update(ctx context.Context, pk string, vals map[string]string) error
 	delete(ctx context.Context, pk string) error
+	// actions 返回列表页批量操作下拉框的选项（含内置 delete_selected）。
+	actions() []actionInfo
+	// runAction 执行批量操作，返回受影响条数；未知操作名返回 errUnknownAction。
+	runAction(ctx context.Context, name string, pks []string) (int, error)
+}
+
+// errUnknownAction 表示批量操作名不在已注册列表里。
+var errUnknownAction = errors.New("admin: 未知的批量操作")
+
+// BulkAction 是一个批量操作：Name 是表单值，Label 是下拉框文案，
+// Run 接收选中的主键文本。自己写 Run 时可按主键解析类型。
+type BulkAction struct {
+	Name  string
+	Label string
+	Run   func(ctx context.Context, db *orm.DB, pks []string) error
 }
 
 // ModelAdmin 是单个模型的反射后台实现；Register 返回它以便继续定制。
@@ -284,4 +299,78 @@ func (a *ModelAdmin[T]) delete(ctx context.Context, pk string) error {
 		return orm.ErrNotFound
 	}
 	return nil
+}
+
+// AddAction 注册一个类型安全的批量操作：fn 收到选中的模型实例。
+// 例：admin 管理页调 a.AddAction("publish", "发布所选", func(ctx, db, items) error { ... })
+func (a *ModelAdmin[T]) AddAction(name, label string, fn func(ctx context.Context, db *orm.DB, items []T) error) {
+	a.opts.Actions = append(a.opts.Actions, BulkAction{
+		Name:  name,
+		Label: label,
+		Run: func(ctx context.Context, db *orm.DB, pks []string) error {
+			items := make([]T, 0, len(pks))
+			for _, pk := range pks {
+				key, err := parseInputValue(a.info.PK, pk)
+				if err != nil {
+					return fmt.Errorf("主键 %q 非法: %w", pk, err)
+				}
+				item, err := orm.GetByPK[T](ctx, db, key)
+				if err != nil {
+					if errors.Is(err, orm.ErrNotFound) {
+						continue
+					}
+					return err
+				}
+				items = append(items, *item)
+			}
+			return fn(ctx, db, items)
+		},
+	})
+}
+
+// actions 返回批量操作下拉框选项（已注册的 + 内置 delete_selected）。
+func (a *ModelAdmin[T]) actions() []actionInfo {
+	out := make([]actionInfo, 0, len(a.opts.Actions)+1)
+	for _, act := range a.opts.Actions {
+		label := act.Label
+		if label == "" {
+			label = act.Name
+		}
+		out = append(out, actionInfo{Name: act.Name, Label: label})
+	}
+	out = append(out, actionInfo{Name: "delete_selected", Label: "删除所选"})
+	return out
+}
+
+// runAction 执行批量操作，返回受影响条数。
+func (a *ModelAdmin[T]) runAction(ctx context.Context, name string, pks []string) (int, error) {
+	if name == "delete_selected" {
+		var n int
+		for _, pk := range pks {
+			key, err := parseInputValue(a.info.PK, pk)
+			if err != nil {
+				continue
+			}
+			ok, err := orm.DeleteByPK[T](ctx, a.site.db, key)
+			if err != nil {
+				return n, err
+			}
+			if ok {
+				n++
+			}
+		}
+		return n, nil
+	}
+	for _, act := range a.opts.Actions {
+		if act.Name == name {
+			if act.Run == nil {
+				return 0, fmt.Errorf("批量操作 %q 没有实现 Run", name)
+			}
+			if err := act.Run(ctx, a.site.db, pks); err != nil {
+				return 0, err
+			}
+			return len(pks), nil
+		}
+	}
+	return 0, fmt.Errorf("%w: %q", errUnknownAction, name)
 }

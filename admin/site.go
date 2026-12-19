@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 
+	"godjango/auth"
 	"godjango/orm"
 )
 
@@ -39,6 +40,12 @@ type Options struct {
 	ListFilter []string
 	// PerPage 每页行数；<=0 时用默认 20。
 	PerPage int
+	// Permission 是权限前缀（配合 Site.SetAuth 使用）：
+	// 空字符串表示不校验；非空时按操作校验 <prefix>.view / .add / .change / .delete。
+	Permission string
+	// Actions 是列表页批量操作列表（内置 delete_selected 始终可用）。
+	// 一般用 ModelAdmin.AddAction 注册更类型安全的版本。
+	Actions []BulkAction
 }
 
 // defaultPerPage 是列表默认每页行数。
@@ -61,6 +68,33 @@ type Site struct {
 	// csrfSecret 用于签发/校验表单 CSRF token（HMAC-SHA256，绑定表名）。
 	// NewSite 时随机生成；同一站点内所有表单共享该密钥。
 	csrfSecret []byte
+	// auth 非空时，所有后台请求先校验登录，再按 Options.Permission 校验权限。
+	auth *auth.Manager
+}
+
+// SetAuth 挂载认证/权限管理器：以后台请求未登录返回 401，
+// 并在模型配置了 Options.Permission 时按<prefix>.view/.add/.change/.delete 校验（403）。
+func (s *Site) SetAuth(m *auth.Manager) { s.auth = m }
+
+// checkAuth 校验登录与操作权限；失败时已写响应并返回 false。
+func (s *Site) checkAuth(w http.ResponseWriter, r *http.Request, res resource, op string) bool {
+	if s.auth == nil {
+		return true
+	}
+	uid, ok := s.auth.CurrentUser(r)
+	if !ok {
+		http.Error(w, "未登录", http.StatusUnauthorized)
+		return false
+	}
+	perm := res.options().Permission
+	if perm == "" {
+		return true
+	}
+	if !s.auth.HasPermission(uid, perm+"."+op) {
+		http.Error(w, "无权限: "+perm+"."+op, http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 // NewSite 创建一个后台站点（同时生成随机 CSRF 密钥）。
@@ -152,21 +186,45 @@ func (s *Site) serveAdmin(w http.ResponseWriter, r *http.Request) {
 			methodNotAllowed(w, http.MethodGet)
 			return
 		}
+		if !s.checkAuth(w, r, res, "view") {
+			return
+		}
 		s.serveList(w, r, table, res, base)
 	case len(parts) == 2 && parts[1] == "new":
 		switch r.Method {
 		case http.MethodGet:
+			if !s.checkAuth(w, r, res, "add") {
+				return
+			}
 			s.serveForm(w, r, table, res, base, "", http.StatusOK, nil, nil)
 		case http.MethodPost:
+			if !s.checkAuth(w, r, res, "add") {
+				return
+			}
 			s.serveCreate(w, r, table, res, base)
 		default:
 			methodNotAllowed(w, "GET, POST")
 		}
+	case len(parts) == 2 && parts[1] == "action":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		if !s.checkAuth(w, r, res, "change") {
+			return
+		}
+		s.serveBulkAction(w, r, table, res, base)
 	case len(parts) == 3 && parts[2] == "change":
 		switch r.Method {
 		case http.MethodGet:
+			if !s.checkAuth(w, r, res, "change") {
+				return
+			}
 			s.serveForm(w, r, table, res, base, parts[1], http.StatusOK, nil, nil)
 		case http.MethodPost:
+			if !s.checkAuth(w, r, res, "change") {
+				return
+			}
 			s.serveUpdate(w, r, table, res, base, parts[1])
 		default:
 			methodNotAllowed(w, "GET, POST")
@@ -176,10 +234,50 @@ func (s *Site) serveAdmin(w http.ResponseWriter, r *http.Request) {
 			methodNotAllowed(w, http.MethodPost)
 			return
 		}
+		if !s.checkAuth(w, r, res, "delete") {
+			return
+		}
 		s.serveDelete(w, r, table, res, base, parts[1])
 	default:
 		http.Error(w, "页面不存在", http.StatusNotFound)
 	}
+}
+
+// actionInfo 是列表页批量操作下拉框的一个选项。
+type actionInfo struct {
+	Name  string
+	Label string
+}
+
+// serveBulkAction 处理列表页的批量操作提交（POST /admin/<table>/action/）。
+// 表单字段：action（操作名）、pk（可重复，勾选的主键）、_csrf。
+func (s *Site) serveBulkAction(w http.ResponseWriter, r *http.Request, table string, res resource, base string) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "表单解析失败", http.StatusBadRequest)
+		return
+	}
+	if !s.verifyCSRF(w, r, table) {
+		return
+	}
+	name := r.PostForm.Get("action")
+	if name == "" {
+		http.Error(w, "缺少 action 参数", http.StatusBadRequest)
+		return
+	}
+	pks := r.PostForm["pk"]
+	if len(pks) == 0 {
+		http.Error(w, "未选择任何记录", http.StatusBadRequest)
+		return
+	}
+	if _, err := res.runAction(r.Context(), name, pks); err != nil {
+		if errors.Is(err, errUnknownAction) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.handleError(w, r, res, base, "", err)
+		return
+	}
+	http.Redirect(w, r, base, http.StatusSeeOther)
 }
 
 // columnLink 是列表表头的一列及其排序链接。
@@ -212,6 +310,7 @@ type listPage struct {
 	PrevURL      string
 	NextURL      string
 	CSRFToken    string
+	Actions      []actionInfo
 }
 
 // formPage 是新建/编辑表单模板的数据。
@@ -293,7 +392,7 @@ func (s *Site) serveList(w http.ResponseWriter, r *http.Request, table string, r
 		Table: table, Base: base, Columns: cols, Rows: result.Rows,
 		Total: result.Total, Page: result.Page, Pages: result.Pages, PerPage: result.PerPage,
 		Q: params.Q, Sort: params.Sort, Filters: filters, SearchFields: opts.SearchFields,
-		CSRFToken: s.csrfToken(table),
+		CSRFToken: s.csrfToken(table), Actions: res.actions(),
 	}
 	if result.Page > 1 {
 		page.PrevURL = buildListURL(base, params, result.Page-1)
