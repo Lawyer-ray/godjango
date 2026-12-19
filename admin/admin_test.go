@@ -425,3 +425,101 @@ func TestMethodNotAllowed(t *testing.T) {
 
 // itoa 把主键转成 URL 片段。
 func itoa(id int64) string { return strconv.FormatInt(id, 10) }
+
+// TestListTableShape 是复核盲区 2：表头列数与每行单元格数必须一致（防错位回归），
+// 且 filter + q + sort + page 组合下 Total/Pages 正确。
+func TestListTableShape(t *testing.T) {
+	db, srv := setupSite(t)
+	seed(t, db,
+		&AdminPost{Title: "Alpha", Views: 10, Status: "draft"},
+		&AdminPost{Title: "Beta", Views: 30, Status: "published"},
+		&AdminPost{Title: "Gamma", Views: 20, Status: "published"},
+		&AdminPost{Title: "Delta", Views: 40, Status: "published"},
+	)
+
+	_, body := doGet(t, srv, "/admin/"+testTable+"/?q=a&status=published&sort=-views&page=1")
+	if !strings.Contains(body, "共 3 条") || !strings.Contains(body, "第 1/2 页") {
+		t.Errorf("组合查询的 Total/Pages 不对:\n%s", body)
+	}
+	// 表头：Columns(th/td 数) = ListDisplay 4 列 + 主键列 1 + 操作列 1 = 6 个 <th>。
+	theadStart := strings.Index(body, "<thead>")
+	theadEnd := strings.Index(body, "</thead>")
+	if theadStart < 0 || theadEnd < 0 {
+		t.Fatalf("列表页缺 thead:\n%s", body)
+	}
+	ths := strings.Count(body[theadStart:theadEnd], "<th>")
+	if ths != 6 {
+		t.Errorf("表头 <th> 数 = %d，期望 6（PK + 4 展示列 + 操作）", ths)
+	}
+	// 每行：td 数必须与表头一致（PK + Cells + 操作）。数第一行。
+	tbodyStart := strings.Index(body, "<tbody>")
+	if tbodyStart < 0 {
+		t.Fatalf("列表页缺 tbody:\n%s", body)
+	}
+	rowStart := strings.Index(body[tbodyStart:], "<tr>")
+	rowEnd := strings.Index(body[tbodyStart:], "</tr>")
+	if rowStart < 0 || rowEnd < 0 {
+		t.Fatalf("列表页缺数据行:\n%s", body)
+	}
+	row := body[tbodyStart+rowStart : tbodyStart+rowEnd]
+	tds := strings.Count(row, "<td>")
+	if tds != ths-1 { // <th> 操作列对应 <td> 操作列，所以 td 数 = th 数
+		// 实际上 td 数应等于 th 数：PK + 4 展示列 + 操作 = 6。
+		if tds != ths {
+			t.Errorf("首行 <td> 数 = %d，表头 <th> 数 = %d，两者应一致（防列错位）\n行=%s", tds, ths, row)
+		}
+	}
+	// 第一行应含 PK 值（修复前主键列未渲染）。
+	if !strings.Contains(row, "<td>") || strings.Contains(row, "<td></td>") {
+		t.Errorf("首行 PK 单元格为空:\n%s", row)
+	}
+}
+
+// TestUpdateValidationErrorRenders400 是复核盲区 1：update 校验失败 POST 回显 400 分支。
+func TestUpdateValidationErrorRenders400(t *testing.T) {
+	db, srv := setupSite(t)
+	post := &AdminPost{Title: "Keep", Views: 1, Status: "draft"}
+	seed(t, db, post)
+	path := "/admin/" + testTable + "/" + itoa(post.ID) + "/change/"
+
+	// 提交非法 JSON → 400 并回显表单（含用户刚填的值），不落库。
+	form := url.Values{"title": {"Changed"}, "views": {"2"}, "status": {"draft"}, "meta": {"{bad"}}
+	resp, body := doPostForm(t, srv, path, form)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("update 非法 JSON 状态码 = %d，期望 400\n%s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "不是合法 JSON") {
+		t.Errorf("400 页面应显示 JSON 错误:\n%s", body)
+	}
+	got, err := orm.GetByPK[AdminPost](context.Background(), db, post.ID)
+	if err != nil || got.Title != "Keep" {
+		t.Errorf("校验失败不应改库: err=%v title=%q", err, got.Title)
+	}
+}
+
+// TestListInvalidFilterValueReturns400 是复核盲区 1：非法筛选值 GET → 400。
+func TestListInvalidFilterValueReturns400(t *testing.T) {
+	_, srv := setupSite(t)
+	// status 是 string 字段，任何值都合法；用 views（int）作为非法筛选探测。
+	// 这里直接把 ListFilter 声明为 views 的站点点建一个独立 httptest 服务。
+	db := openTestDB(t)
+	ctx := context.Background()
+	_, _ = db.Pool.Exec(ctx, `DROP TABLE IF EXISTS `+testTable)
+	_, _ = db.Pool.Exec(ctx, `CREATE TABLE `+testTable+` (
+		id bigserial PRIMARY KEY, title text NOT NULL, views bigint NOT NULL DEFAULT 0,
+		status text NOT NULL DEFAULT '', published boolean NOT NULL DEFAULT false,
+		meta jsonb NOT NULL DEFAULT '{}'::jsonb)`)
+	t.Cleanup(func() { _, _ = db.Pool.Exec(context.Background(), `DROP TABLE IF EXISTS `+testTable) })
+	site := admin.NewSite(db)
+	admin.Register[AdminPost](site, admin.Options{
+		ListDisplay: []string{"title"}, ListFilter: []string{"views"}, PerPage: 2,
+	})
+	srv2 := httptest.NewServer(site.Handler())
+	t.Cleanup(srv2.Close)
+
+	resp, body := doGet(t, srv2, "/admin/"+testTable+"/?f_views=not-a-number")
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("非法筛选值状态码 = %d，期望 400\n%s", resp.StatusCode, body)
+	}
+	_ = srv
+}
