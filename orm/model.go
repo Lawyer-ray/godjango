@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"godjango/signals"
 )
 
 // SaveMode 表示 Save 的操作模式。
@@ -146,7 +148,16 @@ func setPK(m *Meta, rv reflect.Value, id int64) {
 	}
 }
 
+// pkOf 取模型当前的主键值（用于信号 payload）；主键未回填时返回零值。
+func pkOf(m *Meta, rv reflect.Value) any {
+	if m.PK == nil {
+		return nil
+	}
+	return rv.FieldByName(m.PK.GoName).Interface()
+}
+
 // Create 插入一条记录（回填自增主键与 auto_now 时间）。
+// 与 Django 一致：插入前后分别发 PreSave / PostSave（payload: {table, pk}）。
 // 用法：orm.Create(ctx, db, &User{Name: "x"})
 func Create[T any](ctx context.Context, db *DB, item *T) error {
 	m, err := MetaOfType(reflect.TypeOf((*T)(nil)).Elem())
@@ -154,7 +165,12 @@ func Create[T any](ctx context.Context, db *DB, item *T) error {
 		return err
 	}
 	db.Register(m)
-	return insertModel(ctx, db.Pool, m, item)
+	signals.EmitPreSave(m.Table, pkOf(m, reflect.ValueOf(item).Elem()))
+	if err := insertModel(ctx, db.Pool, m, item); err != nil {
+		return err
+	}
+	signals.EmitPostSave(m.Table, pkOf(m, reflect.ValueOf(item).Elem()))
+	return nil
 }
 
 // CreateWith 在指定 Execer（事务）中插入。
@@ -163,10 +179,16 @@ func CreateWith[T any](ctx context.Context, e Execer, item *T) error {
 	if err != nil {
 		return err
 	}
-	return insertModel(ctx, e, m, item)
+	signals.EmitPreSave(m.Table, pkOf(m, reflect.ValueOf(item).Elem()))
+	if err := insertModel(ctx, e, m, item); err != nil {
+		return err
+	}
+	signals.EmitPostSave(m.Table, pkOf(m, reflect.ValueOf(item).Elem()))
+	return nil
 }
 
 // Save 按主键自动选择插入或更新：主键为 0 视为新对象。
+// 保存前后分别发 PreSave / PostSave。
 func Save[T any](ctx context.Context, db *DB, item *T) error {
 	m, err := MetaOfType(reflect.TypeOf((*T)(nil)).Elem())
 	if err != nil {
@@ -174,8 +196,13 @@ func Save[T any](ctx context.Context, db *DB, item *T) error {
 	}
 	db.Register(m)
 	rv := reflect.ValueOf(item).Elem()
+	signals.EmitPreSave(m.Table, pkOf(m, rv))
 	if rv.FieldByName(m.PK.GoName).IsZero() {
-		return insertModel(ctx, db.Pool, m, item)
+		if err := insertModel(ctx, db.Pool, m, item); err != nil {
+			return err
+		}
+		signals.EmitPostSave(m.Table, pkOf(m, rv))
+		return nil
 	}
 	ok, err := updateModel(ctx, db.Pool, m, item)
 	if err != nil {
@@ -184,6 +211,7 @@ func Save[T any](ctx context.Context, db *DB, item *T) error {
 	if !ok {
 		return ErrNotFound
 	}
+	signals.EmitPostSave(m.Table, pkOf(m, rv))
 	return nil
 }
 
@@ -194,8 +222,13 @@ func SaveWith[T any](ctx context.Context, e Execer, item *T) error {
 		return err
 	}
 	rv := reflect.ValueOf(item).Elem()
+	signals.EmitPreSave(m.Table, pkOf(m, rv))
 	if rv.FieldByName(m.PK.GoName).IsZero() {
-		return insertModel(ctx, e, m, item)
+		if err := insertModel(ctx, e, m, item); err != nil {
+			return err
+		}
+		signals.EmitPostSave(m.Table, pkOf(m, rv))
+		return nil
 	}
 	ok, err := updateModel(ctx, e, m, item)
 	if err != nil {
@@ -204,10 +237,12 @@ func SaveWith[T any](ctx context.Context, e Execer, item *T) error {
 	if !ok {
 		return ErrNotFound
 	}
+	signals.EmitPostSave(m.Table, pkOf(m, rv))
 	return nil
 }
 
 // Delete 按主键删除 item 对应的行。
+// 删除前后分别发 PreDelete / PostDelete（仅实际删除了一行时发 PostDelete）。
 func Delete[T any](ctx context.Context, db *DB, item *T) (bool, error) {
 	m, err := MetaOfType(reflect.TypeOf((*T)(nil)).Elem())
 	if err != nil {
@@ -216,7 +251,15 @@ func Delete[T any](ctx context.Context, db *DB, item *T) (bool, error) {
 	db.Register(m)
 	rv := reflect.ValueOf(item).Elem()
 	pk := rv.FieldByName(m.PK.GoName).Interface()
-	return deleteModel(ctx, db.Pool, m, pk)
+	signals.EmitPreDelete(m.Table, pk)
+	ok, err := deleteModel(ctx, db.Pool, m, pk)
+	if err != nil {
+		return ok, err
+	}
+	if ok {
+		signals.EmitPostDelete(m.Table, pk)
+	}
+	return ok, nil
 }
 
 // DeleteByPK 按主键值删除。
@@ -226,7 +269,15 @@ func DeleteByPK[T any](ctx context.Context, db *DB, pk any) (bool, error) {
 		return false, err
 	}
 	db.Register(m)
-	return deleteModel(ctx, db.Pool, m, pk)
+	signals.EmitPreDelete(m.Table, pk)
+	ok, err := deleteModel(ctx, db.Pool, m, pk)
+	if err != nil {
+		return ok, err
+	}
+	if ok {
+		signals.EmitPostDelete(m.Table, pk)
+	}
+	return ok, nil
 }
 
 // GetByPK 按主键取一行；不存在返回 ErrNotFound。
