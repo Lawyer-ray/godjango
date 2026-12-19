@@ -2,7 +2,10 @@
 // 业务代码通过 Connect 注册回调，实现与 ORM 解耦的副作用（缓存失效、审计、任务入队等）。
 package signals
 
-import "sync"
+import (
+	"log"
+	"sync"
+)
 
 // 事件名常量。取值与 Django signals 的语义对齐：保存/删除的前后各一个事件。
 const (
@@ -61,6 +64,7 @@ func (b *Bus) Connect(event string, fn func(payload any)) (unsubscribe func()) {
 
 // Send 把 payload 广播给 event 的所有订阅者；无订阅者时为空操作。
 // 先复制订阅快照再回调，避免回调阻塞持锁导致死锁。
+// 单个回调 panic 会被 recover 并记日志，不会影响后续订阅者。
 func (b *Bus) Send(event string, payload any) {
 	b.mu.RLock()
 	list := b.entries[event]
@@ -71,7 +75,14 @@ func (b *Bus) Send(event string, payload any) {
 	b.mu.RUnlock()
 
 	for _, fn := range handlers {
-		fn(payload)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("signals: %s 订阅者 panic: %v", event, r)
+				}
+			}()
+			fn(payload)
+		}()
 	}
 }
 
@@ -110,8 +121,19 @@ func Send(event string, payload any) {
 	Default.Send(event, payload)
 }
 
-// EmitPostSave 在 Default 总线上发送 PostSave 事件，
-// payload 为 map[string]any{"table": table, "pk": pk}。
-func EmitPostSave(table string, pk any) {
-	Send(PostSave, map[string]any{"table": table, "pk": pk})
+// 四个事件统一用 map[string]any{"table": table, "pk": pk} 作 payload。
+func payloadOf(table string, pk any) map[string]any {
+	return map[string]any{"table": table, "pk": pk}
 }
+
+// EmitPreSave 在 Default 总线上发送 PreSave 事件。
+func EmitPreSave(table string, pk any) { Send(PreSave, payloadOf(table, pk)) }
+
+// EmitPostSave 在 Default 总线上发送 PostSave 事件。
+func EmitPostSave(table string, pk any) { Send(PostSave, payloadOf(table, pk)) }
+
+// EmitPreDelete 在 Default 总线上发送 PreDelete 事件。
+func EmitPreDelete(table string, pk any) { Send(PreDelete, payloadOf(table, pk)) }
+
+// EmitPostDelete 在 Default 总线上发送 PostDelete 事件。
+func EmitPostDelete(table string, pk any) { Send(PostDelete, payloadOf(table, pk)) }
