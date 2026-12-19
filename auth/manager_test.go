@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 )
@@ -283,4 +284,24 @@ func TestNewManagerDefaults(t *testing.T) {
 	if len(rec.Result().Cookies()) == 0 {
 		t.Fatal("默认配置下应下发会话 cookie")
 	}
+}
+
+// TestPermissionConcurrentAccess 覆盖 SetPermissions/HasPermission 在 -race 下并发安全（复核盲区 3）。
+func TestPermissionConcurrentAccess(t *testing.T) {
+	m := NewManager(nil, "", 0)
+	var wg sync.WaitGroup
+	// 多 goroutine 并发写权限，同时并发读。
+	for i := int64(0); i < 8; i++ {
+		wg.Add(1)
+		go func(uid int64) {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				m.SetPermissions(uid, "read", "write")
+				_ = m.HasPermission(uid, "read")
+				m.SetPermissions(uid)
+				_ = m.HasPermission(uid, "write")
+			}
+		}(i)
+	}
+	wg.Wait()
 }

@@ -56,3 +56,26 @@ func TestHashPasswordSaltsAreUnique(t *testing.T) {
 		t.Fatal("同一口令的两次散列应因随机 salt 而不同")
 	}
 }
+
+// TestVerifyPasswordRejectsEmptyHashAndBadParams 覆盖空散列绕过与参数越界：
+// 修复前 `argon2id$1$64$4$c2FsdA$` 会让 ConstantTimeCompare([],[])==1 返回 true；
+// t=0/p=0 会让 argon2.IDKey panic；m 过大可致 OOM。
+func TestVerifyPasswordRejectsEmptyHashAndBadParams(t *testing.T) {
+	cases := []string{
+		"argon2id$1$64$4$c2FsdA$",                        // 空散列：曾被误判通过
+		"argon2id$0$65536$4$c2FsdA$YWJjZGVm",             // t=0 → panic 面
+		"argon2id$1$65536$0$c2FsdA$YWJjZGVm",             // p=0 → panic 面
+		"argon2id$1$999999999$4$c2FsdA$YWJjZGVm",         // m 超上限 → OOM 面
+		"argon2id$1$65536$4$c2FsdA$YWJj",                 // 散列过短（<16B）
+		"argon2id$1$65536$4$c2Fs$YWJjZGVmZ2hpamtsbW5vcA", // salt 过短（<8B）
+	}
+	for _, encoded := range cases {
+		ok, err := VerifyPassword("anything", encoded)
+		if ok {
+			t.Errorf("编码串 %q 不应校验通过", encoded)
+		}
+		if err == nil {
+			t.Errorf("编码串 %q 应返回错误", encoded)
+		}
+	}
+}
