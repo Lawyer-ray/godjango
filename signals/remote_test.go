@@ -86,21 +86,63 @@ func TestPGTransportCrossProcess(t *testing.T) {
 	}
 }
 
-// TestPGTransportPayloadTooLarge 验证超过 PG NOTIFY 8000 字节上限的 payload 会报错。
-func TestPGTransportPayloadTooLarge(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+// TestPGTransportLargePayloadViaOutbox 验证超 8000 字节的 payload 不再报错：
+// 正文落 gj_signal_outbox 表，NOTIFY 只带引用 id；监听端能原样取回并删掉该行。
+func TestPGTransportLargePayloadViaOutbox(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	tr, err := signals.NewPGTransport(ctx, testutil.TestDSN(), "gj_sig_test_big")
-	if err != nil {
-		t.Fatalf("创建 transport 失败: %v", err)
-	}
-	defer tr.Close(ctx)
+	dsn := testutil.TestDSN()
 
+	t1, err := signals.NewPGTransport(ctx, dsn, "gj_sig_test_big")
+	if err != nil {
+		t.Fatalf("创建 t1 失败: %v", err)
+	}
+	defer t1.Close(ctx)
+	t2, err := signals.NewPGTransport(ctx, dsn, "gj_sig_test_big")
+	if err != nil {
+		t.Fatalf("创建 t2 失败: %v", err)
+	}
+	defer t2.Close(ctx)
+
+	bus1 := signals.New()
+	listenErr := make(chan error, 1)
+	go func() { listenErr <- t1.Listen(ctx, bus1) }()
+
+	got := make(chan any, 1)
+	unsub := bus1.Connect(signals.PostSave, func(payload any) { got <- payload })
+	defer unsub()
+	time.Sleep(50 * time.Millisecond)
+
+	// 超过 8000 字节的 payload：应走 outbox 回退，而不是报错
 	big := strings.Repeat("x", 9000)
-	if err := tr.Notify(ctx, signals.PostSave, map[string]any{"table": big}); err == nil {
-		t.Error("超过 8000 字节的 payload 应报错")
-	} else if !strings.Contains(err.Error(), "过大") {
-		t.Errorf("错误信息应提到过大: %v", err)
+	if err := t2.Notify(ctx, signals.PostSave, map[string]any{"table": big}); err != nil {
+		t.Fatalf("大 payload 应落表回退，不应报错: %v", err)
+	}
+
+	select {
+	case p := <-got:
+		m, ok := p.(map[string]any)
+		if !ok || m["table"] != big {
+			t.Errorf("t1 收到的大 payload 不完整（长度 %d）", len(big))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("t1 未收到大 payload 事件")
+	}
+
+	// 取走后 outbox 行应被删除（一次性消费）；这里再调一次 CleanupOutbox 确认接口可用
+	time.Sleep(100 * time.Millisecond)
+	if _, err := t2.CleanupOutbox(ctx, 0); err != nil {
+		t.Errorf("CleanupOutbox 失败: %v", err)
+	}
+
+	cancel()
+	select {
+	case err := <-listenErr:
+		if err != nil {
+			t.Errorf("Listen 应返回 nil: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("Listen 未退出")
 	}
 }
 

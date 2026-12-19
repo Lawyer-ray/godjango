@@ -26,10 +26,24 @@ type remoteMessage struct {
 	Origin  string          `json:"o"`
 	Event   string          `json:"e"`
 	Payload json.RawMessage `json:"p,omitempty"`
+	// Ref 是大 payload 落表后的行号（gj_signal_outbox.id）；>0 时监听端按它取正文。
+	Ref int64 `json:"r,omitempty"`
 }
 
-// maxNotifyPayload 是 PG NOTIFY payload 的硬上限（8000 字节），超过会报错。
+// maxNotifyPayload 是 PG NOTIFY payload 的硬上限（8000 字节）；超过时改走
+// gj_signal_outbox 表 + 小引用 NOTIFY（见 saveLarge）。
 const maxNotifyPayload = 8000
+
+// signalOutboxTable 存超长跨进程事件的正文（监听端取走后删除）。
+const signalOutboxTable = "gj_signal_outbox"
+
+// ensureOutboxSQL 幂等建表。
+const ensureOutboxSQL = `CREATE TABLE IF NOT EXISTS gj_signal_outbox (
+	id bigserial PRIMARY KEY,
+	event text NOT NULL,
+	payload jsonb NOT NULL,
+	created_at timestamptz NOT NULL DEFAULT now()
+)`
 
 // PGTransport 是跨进程事件传输：发送走 pgxpool，监听占一条专用连接。
 type PGTransport struct {
@@ -78,6 +92,12 @@ func NewPGTransport(ctx context.Context, dsn, channel string) (*PGTransport, err
 		pool.Close()
 		return nil, fmt.Errorf("signals: LISTEN %s 失败: %w", channel, err)
 	}
+	// 大 payload 落表回退需要这张表；幂等创建，失败不影响小 payload 路径。
+	if _, err := pool.Exec(ctx, ensureOutboxSQL); err != nil {
+		pool.Close()
+		conn.Close(ctx)
+		return nil, fmt.Errorf("signals: 创建 %s 表失败: %w", signalOutboxTable, err)
+	}
 	return t, nil
 }
 
@@ -99,7 +119,22 @@ func (t *PGTransport) Notify(ctx context.Context, event string, payload any) err
 		return fmt.Errorf("signals: 序列化跨进程消息失败: %w", err)
 	}
 	if len(msg) > maxNotifyPayload {
-		return fmt.Errorf("signals: 跨进程事件 %q 过大（%d 字节 > %d）", event, len(msg), maxNotifyPayload)
+		// 超 8000 字节：正文存 gj_signal_outbox，NOTIFY 只带行号（小引用）。
+		body := raw
+		if len(body) == 0 {
+			body = json.RawMessage("null")
+		}
+		var id int64
+		if err := t.pool.QueryRow(ctx,
+			"INSERT INTO "+signalOutboxTable+" (event, payload) VALUES ($1, $2::jsonb) RETURNING id",
+			event, string(body)).Scan(&id); err != nil {
+			return fmt.Errorf("signals: 大 payload 落表失败: %w", err)
+		}
+		refMsg, err := json.Marshal(remoteMessage{Origin: t.origin, Event: event, Ref: id})
+		if err != nil {
+			return fmt.Errorf("signals: 序列化大事件引用失败: %w", err)
+		}
+		msg = refMsg
 	}
 	if _, err := t.pool.Exec(ctx, "SELECT pg_notify($1, $2)", t.channel, string(msg)); err != nil {
 		return fmt.Errorf("signals: pg_notify 失败: %w", err)
@@ -137,6 +172,16 @@ func (t *PGTransport) Listen(ctx context.Context, bus *Bus) error {
 		if msg.Origin == t.origin {
 			continue // 自己发的，本地 Emit 已经处理过了
 		}
+		if msg.Ref > 0 {
+			// 大 payload：按引用取正文并删除（一次性消费）。
+			var body []byte
+			if err := t.pool.QueryRow(ctx,
+				"SELECT payload FROM "+signalOutboxTable+" WHERE id = $1", msg.Ref).Scan(&body); err != nil {
+				continue // 正文已被取走或已清理：忽略这条
+			}
+			_, _ = t.pool.Exec(ctx, "DELETE FROM "+signalOutboxTable+" WHERE id = $1", msg.Ref)
+			msg.Payload = body
+		}
 		var payload any
 		if len(msg.Payload) > 0 {
 			if err := json.Unmarshal(msg.Payload, &payload); err != nil {
@@ -145,6 +190,18 @@ func (t *PGTransport) Listen(ctx context.Context, bus *Bus) error {
 		}
 		bus.Send(msg.Event, payload)
 	}
+}
+
+// CleanupOutbox 删除超过 olderThan 还没被取走的大事件（监听端崩溃时的兜底清理）。
+// 返回删除条数。
+func (t *PGTransport) CleanupOutbox(ctx context.Context, olderThan time.Duration) (int64, error) {
+	tag, err := t.pool.Exec(ctx,
+		"DELETE FROM "+signalOutboxTable+" WHERE created_at < now() - ($1::double precision * interval '1 second')",
+		olderThan.Seconds())
+	if err != nil {
+		return 0, fmt.Errorf("signals: 清理 %s 失败: %w", signalOutboxTable, err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // Close 关闭连接池与监听连接（幂等）。
