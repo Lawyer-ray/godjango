@@ -51,7 +51,7 @@ SSE（Broker + 标准 Handler + 读流首帧），最后自动清理演示表。
 | `exclude()` | `QuerySet.Exclude(q)` | ✅ |
 | `annotate()` / `aggregate()` | `QuerySet.Annotate(alias, expr)` + `GroupBy` + `Values`；`QuerySet.Aggregate(map)` | ✅ |
 | `select_related` | `QuerySet.SelectRelated("Author")`（LEFT JOIN 回填） | ✅ |
-| `prefetch_related` | `orm.PrefetchRelated[T, R](ctx, e, items, "AuthorID", "Author")` | ✅ |
+| `prefetch_related` | `orm.PrefetchRelated[T, R](ctx, e, items, "AuthorID", "Author")`；多层：`orm.PrefetchNested(ctx, e, items, "Author", "Country")` | ✅ |
 | `order_by` / `limit` / `offset` | `OrderBy("-age", "name")` / `Limit` / `Offset` | ✅ |
 | `transaction.atomic` | `db.Transaction(ctx, fn, opts...)` + `WithExec(tx)` / `CreateWith` / `SaveWith` | ✅ |
 | `select_for_update()` | `QuerySet.SelectForUpdate()`（事务内） | ✅ |
@@ -65,11 +65,12 @@ SSE（Broker + 标准 Handler + 读流首帧），最后自动清理演示表。
 | `django.db.models.signals` | `signals.Bus`（Connect/Send/Default）+ `PreSave/PostSave/PreDelete/PostDelete` | ✅ |
 | `django-q2`（异步任务 + cron） | `jobs.Queue`（PG 表 `FOR UPDATE SKIP LOCKED`、重试、唯一键、`@every`/5 段 cron） | ✅ |
 | Channels / SSE | `sse.Broker` + `Handler`（标准 SSE、心跳、慢消费者隔离）+ `PublishHandler` | ✅ |
-| `F()` 表达式（DB 侧自增） | 未实现（读改写） | ❌ 缺口 |
-| `defer()` / `only()`（部分列查询） | 未实现（总是查全部列） | ❌ 缺口 |
-| 迁移 diff 的外键/索引重命名 | 未实现 | ❌ 缺口 |
-| Admin 权限、批量 action | 未实现（需与 auth 组合） | ❌ 缺口 |
-| 多层嵌套 `prefetch_related` | 仅一层 FK | ❌ 缺口 |
+| `F()` 表达式（DB 侧自增） | `orm.F("views").Add(1)` / `RawExpr`；`QuerySet.Update(ctx, map[string]any{...})` | ✅ |
+| `defer()` / `only()`（部分列查询） | `QuerySet.Only(...)` / `QuerySet.Defer(...)`（主键始终保留） | ✅ |
+| 迁移 diff 的外键/索引/Auto 位 | `diffForeignKeys`、普通索引 DROP+CREATE、`bigint↔bigserial`；`orm` tag `index` | ✅ |
+| Admin 权限、批量 action | `Options.Permission` + `Site.SetAuth`（401/403）；`ModelAdmin.AddAction` + 内置 `delete_selected` | ✅ |
+| 读写分离 | `orm.OpenReadWrite(ctx, writeDSN, readDSN)` → 只读走 `ReadPool`，写/事务走主池 | ✅ |
+| 跨进程 signals | `signals.NewPGTransport(ctx, dsn, channel)`（PG LISTEN/NOTIFY，零新依赖） | ✅ |
 
 ## 目录结构
 
@@ -89,6 +90,9 @@ docs/BENCH.md      基准结果
 docs/agents/       多 agent 并行切片与复核记录
 ```
 
-## 缺口与后续
+## 能力边界
 
-见 `docs/DESIGN.md` §9「已知缺口」。
+原先的 7 项缺口（F 表达式 / only-defer / 多层 prefetch / 读写分离 / 迁移 FK·索引·Auto 位 /
+Admin 权限与批量 action / 跨进程 signals）已全部补齐，详见 `docs/DESIGN.md` §9 的「能力补齐记录」与
+「仍然存在的边界」（auto_now 仅 Go 侧赋值、读写分离不保证事务内强一致、无 related_name 反向关系、
+PG NOTIFY 8000 字节上限）。

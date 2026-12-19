@@ -101,14 +101,25 @@
 - 测试表统一前缀：`gj_users/gj_posts/gj_authors/gj_books`（orm）、`gj_mig_*`、`gj_admin_*`、`gj_jobs`。
 - 所有测试在 `-race` 下必须全绿；测试内不 sleep 超过 2s（cron 测试用 30ms 周期 + 300ms 窗口）。
 
-## 9. 已知缺口（后续可做）
+## 9. 能力补齐记录（2026-12-19 后续追补）
 
-- 没有 `defer`/`only`（部分列投影）——QuerySet 目前总是查全部列。
-- 没有 `F()` 表达式与数据库侧自增（`UPDATE ... SET x = x + 1` 只能读改写）。
-- 没有 `prefetch_related` 的多层嵌套（仅一层 FK）。
-- 迁移 diff 不处理外键约束改名/索引重命名；Diff 不比较 Auto（serial↔bigint）位。
-- Admin：无权限控制（需与 `auth` 组合，当前靠外层中间件）、无批量 action。
-- 无连接池/读写分离配置项（用 pgxpool 默认）。
-- 模型生命周期只支持进程内 signals，跨进程需外部总线。
+原先 §9 列的 7 项「已知缺口」已全部实现（均有提交与测试）：
+
+| 能力 | 接口 | 提交 |
+|---|---|---|
+| `F()` 表达式 + DB 侧自增 | `orm.F(field)` / `RawExpr` / `Add/Sub/Mul/Div`；`QuerySet.Update(ctx, map[string]any{...})`（Filter 右侧也接受 Expr） | `13bbf97` |
+| `defer()` / `only()` 部分列投影 | `QuerySet.Only(fields...)` / `Defer(fields...)`；`scanRowsFields` 只限制投影列，主键始终保留 | `5fd700e` |
+| 多层嵌套 `prefetch_related` | `orm.PrefetchNested(ctx, e, items, "Author", "Country")`（逐层 IN，无 N+1；指针/值字段都回填） | `5e050de` |
+| 读写分离 | `orm.OpenReadWrite(ctx, writeDSN, readDSN)` → `DB.ReadPool`；只读走 read 池，写/事务走主池 | `c98c260` |
+| 迁移 diff 的外键/索引/Auto 位 | `diffForeignKeys`（仅引用表在快照内时才发 Op）/ 普通索引 DROP+CREATE / `bigint↔bigserial`；`orm` tag `index` | `db03936` |
+| Admin 权限 + 批量 action | `Options.Permission` + `Site.SetAuth(mgr)`（401/403，按 `.view/.add/.change/.delete`）；`ModelAdmin.AddAction` + 内置 `delete_selected` + `POST /admin/<table>/action/` | `7ac0bb1` |
+| 跨进程 signals | `signals.NewPGTransport(ctx, dsn, channel)`（PG LISTEN/NOTIFY，零新依赖）；`Emit`=本地 Bus+NOTIFY，`Listen` 注入本地 Bus + origin 去重 | `935c04f` |
+
+仍然存在的边界（有意为之，非缺口）：
+
+- `auto_now/auto_now_add` 仍只在 Go 侧赋值（不做 DB 触发器）。
+- 读写分离不保证事务内强一致（事务里要读自己写的请用 `WithExec(tx)`）。
+- `PrefetchNested` 只按「<关联名>ID」或 `fk=` 标签找外键，不支持自定义 `related_name` 反向关系。
+- PG NOTIFY payload 有 8000 字节上限（超限会报错，不静默截断）。
 
 > 复核 P0/P1/P2 的处置记录逐条见 `docs/agents/review-*.md`（均已标到提交号）。
