@@ -125,8 +125,8 @@ func buildMeta(t reflect.Type) (*Meta, error) {
 			continue
 		}
 		tag := sf.Tag.Get("db")
-		if tag == "-" {
-			continue // 非持久化字段（关系/计算字段）
+		if strings.HasPrefix(tag, "-") {
+			continue // 非持久化字段（关系/计算字段）；也兼容 `db:"-;many=..."` 这种组合 tag
 		}
 		f := &Field{GoName: sf.Name, Column: snakeCase(sf.Name), Type: sf.Type}
 		if tag != "" {
