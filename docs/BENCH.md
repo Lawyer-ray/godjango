@@ -79,3 +79,24 @@ connections=1000 errors=0 p50_ms=81.63 p95_ms=107.27 p99_ms=121.31
 > - `orm`：`selectSQL` 一并返回投影列、`Values` 就地解析分组列、`allJoined` 入口先查 `q.err`（修复非 struct 模型 `SelectRelated().All()` 的 panic）、`scanRow` 复用 `scanDest`；
 > - `jobs`：`Queue` 增加可注入时钟以便确定性测 cron，定时入队失败处置抽出 `handleScheduleEnqueueErr`。
 > 覆盖率从 77.7% 提到 100% 的口径是「真实断言」：未删除/弱化任何既有断言，未用 build 标签或测试排除。
+
+## 条件（分支）覆盖率（`gobco -branch`，2026-12-19 实测）
+
+> 工具：`gobco`（外部可选工具，不写入 `go.mod`；`GOBIN=/tmp/gobin go install github.com/moneyforward/gobco@latest`）。
+> 一键复跑：`GOBIN=/tmp/gobin scripts/branchcov.sh`（对核心 7 包逐个跑 `gobco -branch ./<pkg>` 并汇总）。
+
+| 包 | 条件命中/总数 | 分支覆盖率 |
+|---|---:|---:|
+| `admin` | 376/376 | 100.0% |
+| `auth` | 54/54 | 100.0% |
+| `jobs` | 160/160 | 100.0% |
+| `migrations` | 348/356 | 97.8% |
+| `orm` | 766/802 | 95.5% |
+| `signals` | 68/68 | 100.0% |
+| `sse` | 32/32 | 100.0% |
+| **核心 7 包合计** | **1803/1848** | **97.6%** |
+
+> 口径：gobco 统计的是 Go 源码里每个布尔子条件的 true/false 双向命中；逐包均 ≥ 95%。
+> 未覆盖的 45 条条件主要是 `migrations/snapshot.go` 与 `orm/model.go` 里 `reflect.Kind` 枚举分支
+> （如 `int8/int16/int32`、`uint8/uint16/uint32`、`float32` 等未在测试模型里出现的字段类型）
+> 以及 `sortedTableNames/sortedColumnNames` 的去重分支（map 迭代天然不重复）。
