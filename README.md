@@ -23,6 +23,10 @@ go run ./scripts/ssebench -n 1000   # SSE 1000 并发压测
 
 `make` 目标：`build` / `vet` / `test` / `race` / `cover` / `bench` / `demo`。
 
+环境变量（均有默认值，可不设）：
+- `GODJANGO_TEST_DSN`：测试库连接串，默认 `postgres:///godjango_test?host=/var/run/postgresql`（`testutil.TestDSN`）。
+- `GODJANGO_DSN`：`cmd/demo` 的数据库连接串，默认同 `godjango_test`。
+
 `cmd/demo` 是 Success criteria 3 的一键验收：依次演示模型元数据、迁移 `diff → migrate → rollback → 幂等`、
 QuerySet（filter/exclude/Q/排序/分页/聚合/annotate/select_related/prefetch/事务/行锁/JSONB）、signals、
 auth（argon2id + session + 权限中间件）、admin（列表/搜索/新建/编辑/删除）、jobs（唯一键 + RunOnce）、
