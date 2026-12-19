@@ -24,4 +24,4 @@
 | P2 | 缓冲满静默丢事件无计数；DESIGN 写「丢弃/断开」实际只有丢弃 | `sse/sse.go` | ✅ 已修 `12f9978`：加 `drops` 计数与 `Drops()` |
 | P2 | JSON 请求体无大小限制 | `sse/sse.go` | ✅ 已修 `12f9978`：`http.MaxBytesReader` 1 MiB |
 | P2 | demo 的 SSE 事件发在客户端订阅之前必被丢弃，断言恒为真 | `cmd/demo/main.go:428` | ✅ 已修 `36e0548`：先建流再 Publish，断言真实检查 retry/event 帧 |
-| P2 | `GODJANGO_TEST_DSN` / `GODJANGO_DSN` 未在 README 写明 | `testutil/db.go` / `cmd/demo` | 未修（记入缺口） |
+| P2 | `GODJANGO_TEST_DSN` / `GODJANGO_DSN` 未在 README 写明 | `testutil/db.go` / `cmd/demo` | ✅ 已修 `06cb4da`：README 快速开始列出两个环境变量及默认值 |

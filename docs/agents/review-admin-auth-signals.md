@@ -19,16 +19,16 @@
 | P1 | 列表页表头/行单元格错位一列：表头含主键列，行只有 `Cells`+操作（主键值永不显示） | `admin/template.go:25` | ✅ 已修 `0996d9e`：行首加 `<td>{{.PK}}</td>` |
 | P1 | `VerifyPassword` 空散列即通过（`ConstantTimeCompare([],[])==1`），t/p/m 不校验可 panic/OOM | `auth/password.go:51-56` | ✅ 已修 `d2945ce`：校验 `t>=1/p>=1/m<=256MiB`、`salt>=8B`、`hash>=16B` |
 | P1 | 并发 admin 请求触发 `orm.DB.Register` 无锁 map 读写 | `orm/db.go` | ✅ 已修 `21ba8a4`（与复核 1 同源） |
-| P2 | 列表排序不稳定：按非唯一列翻页会重复/漏行（补 `OrderBy(order, PK)`） | `admin/modeladmin.go:122` | 未修（记入缺口） |
-| P2 | 主键未 URL 转义：`action` 直拼 pk，与 `site.go:337` 的 `url.PathEscape` 不一致 | `admin/template.go:27-28` | 未修（记入缺口） |
-| P2 | 内部错误外泄：`err.Error()` 回显 DB 原文（如 `null value in column "title"`） | `admin/site.go:379` | 未修（记入缺口） |
-| P2 | POST 无 CSRF token（DESIGN 自称对齐 django.contrib.admin，其强制 CSRF） | `admin/template.go` | 未修（记入缺口，admin 当前无鉴权） |
-| P2 | 筛选键用裸列名，与 `q/page/sort` 撞名时互相覆盖 | `admin/site.go:235` | 未修（记入缺口） |
-| P2 | signals 文档称「模型层在生命周期节点发送事件」，实际 `orm/model.go` 零引用，PreSave/PreDelete/PostDelete 永不触发 | `signals/signals.go:2-4` | 未修（记入缺口；demo 手工 Emit） |
-| P2 | `Send` 无 recover：一个订阅者 panic 会吞掉后续订阅者 | `signals/signals.go:71-73` | 未修（记入缺口） |
+| P2 | 列表排序不稳定：按非唯一列翻页会重复/漏行（补 `OrderBy(order, PK)`） | `admin/modeladmin.go:122` | ✅ 已修 `5086069`：非主键排序列追加 PK 作 tiebreaker |
+| P2 | 主键未 URL 转义：`action` 直拼 pk，与 `site.go:337` 的 `url.PathEscape` 不一致 | `admin/template.go:27-28` | ✅ 已修 `4f9fdc8`：`listRow.PKURL` 用 `url.PathEscape`，href/action 不再直拼 |
+| P2 | 内部错误外泄：`err.Error()` 回显 DB 原文（如 `null value in column "title"`） | `admin/site.go:379` | ✅ 已修 `4f9fdc8`：内部错误只写 log，客户端只得「服务器内部错误」 |
+| P2 | POST 无 CSRF token（DESIGN 自称对齐 django.contrib.admin，其强制 CSRF） | `admin/template.go` | ✅ 已修 `4f9fdc8`：Site 随机密钥 + HMAC token，表单嵌 `_csrf`，POST 校验失败 403 |
+| P2 | 筛选键用裸列名，与 `q/page/sort` 撞名时互相覆盖 | `admin/site.go:235` | ✅ 已修 `4f9fdc8`：筛选参数改 `f_` 前缀（兼容旧裸列名读取） |
+| P2 | signals 文档称「模型层在生命周期节点发送事件」，实际 `orm/model.go` 零引用，PreSave/PreDelete/PostDelete 永不触发 | `signals/signals.go:2-4` | ✅ 已修 `c86fec9`：Create/Save/Delete 发 PreSave/PostSave/PreDelete/PostDelete；`4ddd981` 补齐 Emit* |
+| P2 | `Send` 无 recover：一个订阅者 panic 会吞掉后续订阅者 | `signals/signals.go:71-73` | ✅ 已修 `4ddd981`：回调包 recover + 日志 |
 
 ## 测试盲区（复核者点名）
 
-1. `(*Site).handleError`：update 校验失败 POST 回显 400 分支 + 非法筛选值 GET→400 无测试
-2. `(*ModelAdmin[T]).list`：未断言表头/行单元格数一致（故 P1 错位漏检），未测 filter+q+sort+page 组合
-3. `auth.VerifyPassword` 空/畸形参数与 `SetPermissions/HasPermission` 并发（-race）无覆盖
+1. `(*Site).handleError`：update 校验失败 POST 回显 400 分支 + 非法筛选值 GET→400 —— 仍未补测（记入 DESIGN §9）
+2. `(*ModelAdmin[T]).list`：表头/行单元格数一致 + filter+q+sort+page 组合 —— 仍未补测（记入 DESIGN §9）
+3. `auth.VerifyPassword` 空/畸形参数与 `SetPermissions/HasPermission` 并发 —— ✅ 已补测 `d4b3cd9`：`TestVerifyPasswordRejectsEmptyHashAndBadParams` / `TestPermissionConcurrentAccess`
