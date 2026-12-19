@@ -14,19 +14,21 @@ import (
 // QuerySet 是惰性的、不可变的查询构造器（对齐 Django QuerySet 语义）。
 // 每次 Filter/OrderBy/Limit 都返回克隆，原对象不受影响。
 type QuerySet[T any] struct {
-	db      *DB
-	meta    *Meta
-	table   string
-	conds   []Q
-	orders  []string
-	limit   int
-	offset  int
-	forUpd  bool
-	err     error
-	exec    Execer // 若在事务内，用它替代 db.Pool
-	related []string
-	annots  []annotation
-	groupBy []string
+	db        *DB
+	meta      *Meta
+	table     string
+	conds     []Q
+	orders    []string
+	limit     int
+	offset    int
+	forUpd    bool
+	err       error
+	exec      Execer // 若在事务内，用它替代 db.Pool
+	related   []string
+	annots    []annotation
+	groupBy   []string
+	only      []string // Only：只取这些列（+主键）
+	deferCols []string // Defer：除这些列之外都取（+主键）
 }
 
 // NewQuerySet 构造一个针对模型 T 的 QuerySet。
@@ -54,7 +56,67 @@ func (q *QuerySet[T]) Clone() *QuerySet[T] {
 	c.related = append([]string(nil), q.related...)
 	c.annots = append([]annotation(nil), q.annots...)
 	c.groupBy = append([]string(nil), q.groupBy...)
+	c.only = append([]string(nil), q.only...)
+	c.deferCols = append([]string(nil), q.deferCols...)
 	return &c
+}
+
+// Only 只取列出的列（及主键）——对应 Django 的 .only()，避免宽表/大 JSON 列的传输。
+// 未取出的字段会保持 Go 零值（Django 是延迟加载，Go 里不支持回查）。
+func (q *QuerySet[T]) Only(fields ...string) *QuerySet[T] {
+	c := q.Clone()
+	c.only = append(c.only, fields...)
+	return c
+}
+
+// Defer 取除列出列之外的所有列（主键始终保留）——对应 Django 的 .defer()。
+func (q *QuerySet[T]) Defer(fields ...string) *QuerySet[T] {
+	c := q.Clone()
+	c.deferCols = append(c.deferCols, fields...)
+	return c
+}
+
+// selectedFields 根据 Only/Defer 算出本次查询实际要取的列（按模型字段顺序）。
+// 主键总是包含在内（没有主键无法回写/关联）。
+func (q *QuerySet[T]) selectedFields() ([]*Field, error) {
+	if len(q.only) == 0 && len(q.deferCols) == 0 {
+		return q.meta.Fields, nil
+	}
+	if len(q.only) > 0 && len(q.deferCols) > 0 {
+		return nil, fmt.Errorf("orm: Only 与 Defer 不能同时使用")
+	}
+	pick := make(map[string]bool, len(q.meta.Fields))
+	if len(q.only) > 0 {
+		pick[q.meta.PK.Column] = true
+		for _, name := range q.only {
+			f := q.meta.LookupField(name)
+			if f == nil {
+				return nil, fmt.Errorf("orm: Only 字段 %q 不存在", name)
+			}
+			pick[f.Column] = true
+		}
+	} else {
+		skip := make(map[string]bool, len(q.deferCols))
+		for _, name := range q.deferCols {
+			f := q.meta.LookupField(name)
+			if f == nil {
+				return nil, fmt.Errorf("orm: Defer 字段 %q 不存在", name)
+			}
+			skip[f.Column] = true
+		}
+		for _, f := range q.meta.Fields {
+			if !skip[f.Column] || f.Column == q.meta.PK.Column {
+				pick[f.Column] = true
+			}
+		}
+	}
+	out := make([]*Field, 0, len(pick))
+	for _, f := range q.meta.Fields {
+		if pick[f.Column] {
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }
 
 // Filter 追加 AND 条件（支持传入 Q 或 field/op/value 三元组以 New 生成）。
@@ -153,8 +215,16 @@ func (q *QuerySet[T]) selectSQL() (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	fields, err := q.selectedFields()
+	if err != nil {
+		return "", nil, err
+	}
+	colSQL := make([]string, len(fields))
+	for i, f := range fields {
+		colSQL[i] = quoteIdent(f.Column)
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "SELECT %s FROM %s AS %s", selectColumns(q.meta), quoteIdent(q.meta.Table), quoteIdent("t"))
+	fmt.Fprintf(&b, "SELECT %s FROM %s AS %s", strings.Join(colSQL, ", "), quoteIdent(q.meta.Table), quoteIdent("t"))
 	b.WriteString(where)
 	b.WriteString(order)
 	if q.limit > 0 {
@@ -190,7 +260,14 @@ func (q *QuerySet[T]) All(ctx context.Context) ([]T, error) {
 		return nil, fmt.Errorf("orm: 查询失败: %w", err)
 	}
 	defer rows.Close()
-	return scanRows[T](rows, q.meta)
+	fields, err := q.selectedFields()
+	if err != nil {
+		return nil, err
+	}
+	if len(fields) == len(q.meta.Fields) {
+		return scanRows[T](rows, q.meta)
+	}
+	return scanRowsFields[T](rows, fields)
 }
 
 // allJoined 执行带关联 JOIN 的查询并回填关联字段。

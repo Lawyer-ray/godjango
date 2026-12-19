@@ -85,6 +85,50 @@ func scanRows[T any](rows pgx.Rows, m *Meta) ([]T, error) {
 	return out, rows.Err()
 }
 
+// scanRowsFields 把全部行扫描成 []T，但只扫描 fields 里的列
+// （Only/Defer 投影用；未投影的字段保持零值）。
+func scanRowsFields[T any](rows pgx.Rows, fields []*Field) ([]T, error) {
+	var out []T
+	for rows.Next() {
+		var item T
+		if err := scanRowFields(rows, fields, &item); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// scanRowFields 读取一行到 dest（*T），只扫描 fields 里的列。
+func scanRowFields(rows pgx.Rows, fields []*Field, dest any) error {
+	elem := reflect.ValueOf(dest).Elem()
+	dests := make([]any, len(fields))
+	for i, f := range fields {
+		if f.Nullable {
+			dests[i] = reflect.New(reflect.PtrTo(f.Type)).Interface()
+		} else {
+			dests[i] = reflect.New(f.Type).Interface()
+		}
+	}
+	if err := rows.Scan(dests...); err != nil {
+		return err
+	}
+	for i, f := range fields {
+		fv := elem.FieldByName(f.GoName)
+		if f.Nullable {
+			p := reflect.ValueOf(dests[i]).Elem()
+			if p.IsNil() {
+				fv.Set(reflect.Zero(f.Type))
+				continue
+			}
+			fv.Set(p.Elem())
+			continue
+		}
+		fv.Set(reflect.ValueOf(dests[i]).Elem())
+	}
+	return nil
+}
+
 // jsonValue 把字段值转成可存 JSONB 的值。
 //
 // 关键点：pgx 的 JSONCodec 对 Go string/[]byte 是原样写入（不转义），
