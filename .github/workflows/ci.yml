@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      GODJANGO_TEST_DSN: postgres://postgres:postgres@localhost:5432/godjango_test?sslmode=disable
+      GODJANGO_TEST_MIGRATIONS_DSN: postgres://postgres:postgres@localhost:5432/godjango_test_migrations?sslmode=disable
+      GODJANGO_TEST_ADMIN_DSN: postgres://postgres:postgres@localhost:5432/godjango_test_admin?sslmode=disable
+      GODJANGO_TEST_JOBS_DSN: postgres://postgres:postgres@localhost:5432/godjango_test_jobs?sslmode=disable
+      GODJANGO_DSN: postgres://postgres:postgres@localhost:5432/godjango_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 创建测试库
+        run: |
+          for db in godjango_test godjango_test_migrations godjango_test_admin godjango_test_jobs; do
+            PGPASSWORD=postgres psql -h localhost -U postgres -c "CREATE DATABASE $db;"
+          done
+
+      - name: 格式检查
+        run: test -z "$(gofmt -l .)"
+
+      - name: 构建与静态检查
+        run: |
+          go build ./...
+          go vet ./...
+
+      - name: 测试（-race）
+        run: go test -race -count=1 ./...
+
+      - name: 全栈演示
+        run: go run ./cmd/demo
