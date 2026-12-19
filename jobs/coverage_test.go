@@ -680,3 +680,17 @@ func TestQueueNowTimeFallback(t *testing.T) {
 		t.Errorf("注入时钟后 nowTime = %v, 期望 Unix=123", got)
 	}
 }
+
+// TestCronNextExhaustsHours 覆盖 next 在「当天匹配但所有小时都不满足起点之后」时
+// 跑完 h<24 的 false 分支并跳到下一个匹配日。
+func TestCronNextExhaustsHours(t *testing.T) {
+	cs, err := parseCronSpec("0 0 1 1 *")
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	// 起点在 1 月 1 日 00:01（00:00 已过），当天所有小时都无候选 → 必须等到次年 1 月 1 日。
+	now := time.Date(2024, 1, 1, 0, 0, 30, 0, time.UTC)
+	if got, want := cs.next(now), time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("next = %v, 期望 %v", got, want)
+	}
+}
