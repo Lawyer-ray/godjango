@@ -109,8 +109,12 @@ func Migrate(ctx context.Context, db *orm.DB, dir string) ([]string, error) {
 	return out, nil
 }
 
-// Rollback 倒序回退最近 steps 份已应用的迁移：在单个事务内逆序执行每份迁移的 down SQL
-// 并删除记录。返回本次回退的迁移文件名（按回退顺序）。
+// Rollback 倒序回退最近 steps 份已应用的迁移：每份迁移在各自的事务内逆序执行 down SQL
+// 并删除记录（条数到哪止，前面已回退的保留——单事务会因一条失败回退全部）。
+//
+// 回退顺序按「序号降序」而非字符串降序：文件名是 <seq>_<name>.json，
+// 当序号到 5 位（10000_）时字符串序会把 "9999_x" 错排到 "10000_x" 之后。
+// 返回本次回退的迁移文件名（按回退顺序）。
 func Rollback(ctx context.Context, db *orm.DB, dir string, steps int) ([]string, error) {
 	if steps <= 0 {
 		return nil, nil
@@ -120,7 +124,7 @@ func Rollback(ctx context.Context, db *orm.DB, dir string, steps int) ([]string,
 	}
 
 	rows, err := db.Pool.Query(ctx,
-		fmt.Sprintf("SELECT name FROM %s ORDER BY name DESC LIMIT $1", orm.QuoteIdent(MigrationsTable)), steps)
+		fmt.Sprintf("SELECT name FROM %s", orm.QuoteIdent(MigrationsTable)))
 	if err != nil {
 		return nil, fmt.Errorf("migrations: 读取已应用迁移失败: %w", err)
 	}
@@ -136,6 +140,12 @@ func Rollback(ctx context.Context, db *orm.DB, dir string, steps int) ([]string,
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("migrations: 读取已应用迁移失败: %w", err)
+	}
+
+	// 按序号降序（而不是文件名字符串降序）：seq 到 5 位时字符串序会错。
+	sort.Slice(names, func(i, j int) bool { return migrationSeq(names[i]) > migrationSeq(names[j]) })
+	if len(names) > steps {
+		names = names[:steps]
 	}
 
 	out := []string{}
@@ -220,6 +230,19 @@ func appliedMigrations(ctx context.Context, e orm.Execer) (map[string]bool, erro
 		return nil, fmt.Errorf("migrations: 读取已应用迁移失败: %w", err)
 	}
 	return applied, nil
+}
+
+// migrationSeq 从 <seq>_<name>.json 之类的文件名里抽出序号；无序号返回 0。
+func migrationSeq(name string) int {
+	seqText, _, ok := strings.Cut(name, "_")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(seqText)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 // nextSeq 扫描目录里 <seq>_<name>.json 形式的文件名，返回下一个可用序号。
