@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -100,7 +101,9 @@ func (s *Site) checkAuth(w http.ResponseWriter, r *http.Request, res resource, o
 // NewSite 创建一个后台站点（同时生成随机 CSRF 密钥）。
 func NewSite(db *orm.DB) *Site {
 	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
+	// 用 io.ReadFull(rand.Reader) 而不是 crypto/rand.Read：后者在 Go 1.24+ 里读取
+	// 失败会直接 runtime fatal（不可恢复、不可测）；io.ReadFull 保留错误供本函数 panic。
+	if _, err := io.ReadFull(rand.Reader, secret); err != nil {
 		// crypto/rand 失败极罕见；退回时间无关的固定串会破坏 CSRF 语义，故直接 panic。
 		panic("admin: 无法生成 CSRF 密钥: " + err.Error())
 	}
