@@ -39,6 +39,8 @@ type Queue struct {
 	backoffBase  time.Duration
 	pollInterval time.Duration
 	logger       *log.Logger
+	// now 是调度计算用的时钟；nil 时用 time.Now。仅内部/测试用。
+	now func() time.Time
 }
 
 // SetLogger 替换调度/执行时的错误日志输出；nil 表示退回 log.Default()。
@@ -66,7 +68,16 @@ func New(db *orm.DB) *Queue {
 		handlers:     make(map[string]Handler),
 		backoffBase:  defaultBackoffBase,
 		pollInterval: defaultPollInterval,
+		now:          time.Now,
 	}
+}
+
+// nowTime 返回当前时间（可被测试注入假时钟）。
+func (q *Queue) nowTime() time.Time {
+	if q.now != nil {
+		return q.now()
+	}
+	return time.Now()
 }
 
 // Register 注册任务的 handler；同一个 task 重复注册会覆盖旧 handler。
