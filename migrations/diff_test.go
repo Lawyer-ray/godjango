@@ -412,3 +412,45 @@ func TestDiffAutoBit(t *testing.T) {
 		t.Errorf("类型变更 + Auto 位同变时只应出 1 个 TYPE Op: %+v", ops)
 	}
 }
+
+// TestDiffAutoNowTriggers 验证 auto_now / auto_now_add 生成触发器 DDL 的 diff 与幂等。
+func TestDiffAutoNowTriggers(t *testing.T) {
+	base := func(autoNowAdd, autoNow bool) *Snapshot {
+		return &Snapshot{Tables: map[string]Table{
+			"gj_mig_t": {Name: "gj_mig_t", Columns: map[string]Column{
+				"id":      {Name: "id", Type: "bigint", PK: true},
+				"updated": {Name: "updated", Type: "timestamptz", Nullable: true, AutoNow: autoNow, AutoNowAdd: autoNowAdd},
+			}},
+		}}
+	}
+	// 无 → auto_now_add：应产出建触发器 Op
+	ops := Diff(base(false, false), base(true, false))
+	if len(ops) != 1 || !strings.Contains(ops[0].Up, "CREATE TRIGGER") || !strings.Contains(ops[0].Up, "BEFORE INSERT ON") {
+		t.Fatalf("加 auto_now_add 应产出 INSERT 触发器: %+v", ops)
+	}
+	// 无 → auto_now：BEFORE INSERT OR UPDATE
+	ops = Diff(base(false, false), base(false, true))
+	if len(ops) != 1 || !strings.Contains(ops[0].Up, "BEFORE INSERT OR UPDATE") {
+		t.Fatalf("加 auto_now 应产出 INSERT OR UPDATE 触发器: %+v", ops)
+	}
+	// 有 → 无：DROP TRIGGER
+	ops = Diff(base(false, true), base(false, false))
+	if len(ops) != 1 || !strings.Contains(ops[0].Up, "DROP TRIGGER") {
+		t.Fatalf("删 auto_now 应 DROP TRIGGER: %+v", ops)
+	}
+	// 幂等：相同不应产出 Op
+	if ops := Diff(base(false, true), base(false, true)); len(ops) != 0 {
+		t.Errorf("相同 auto_now 不应产出 Op: %+v", ops)
+	}
+	// 新建表带 auto_now：CREATE TABLE 的 SQL 里应包含触发器语句
+	full := Diff(nil, base(false, true))
+	if len(full) != 1 || !strings.Contains(full[0].Up, "CREATE TRIGGER") ||
+		!strings.Contains(full[0].Up, "CREATE TABLE") {
+		t.Errorf("新建带 auto_now 的表应同时建触发器: %+v", full)
+	}
+	// auto_now_add ↔ auto_now：重建触发器
+	ops = Diff(base(true, false), base(false, true))
+	if len(ops) != 1 || !strings.Contains(ops[0].Up, "DROP TRIGGER") || !strings.Contains(ops[0].Up, "CREATE TRIGGER") {
+		t.Errorf("auto_now_add↔auto_now 应重建触发器: %+v", ops)
+	}
+}

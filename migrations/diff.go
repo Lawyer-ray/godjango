@@ -100,19 +100,26 @@ func diffTable(from, to Table) []Op {
 		qc := orm.QuoteIdent(colName)
 		switch {
 		case !inFrom && inTo:
-			// 加列
-			ops = append(ops, Op{
-				Up:   fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", qt, columnDDL(toCol)),
-				Down: fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", qt, qc),
-			})
+			// 加列（带 auto_now 时顺带建触发器；不带则纯 ADD COLUMN）
+			up := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", qt, columnDDL(toCol))
+			down := fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", qt, qc)
+			if toCol.AutoNowAdd || toCol.AutoNow {
+				up += ";\n" + autoNowFuncSQL + ";\n" + createAutoNowTriggerSQL(to.Name, colName, toCol.AutoNow)
+				down = dropAutoNowTriggerSQL(to.Name, colName) + ";\n" + down
+			}
+			ops = append(ops, Op{Up: up, Down: down})
 		case inFrom && !inTo:
-			// 删列：Down 用旧快照把列加回来
-			ops = append(ops, Op{
-				Up:   fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", qt, qc),
-				Down: fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", qt, columnDDL(fromCol)),
-			})
+			// 删列：Down 用旧快照把列加回来（带 auto_now 时补触发器）
+			up := fmt.Sprintf("ALTER TABLE %s DROP COLUMN %s", qt, qc)
+			down := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", qt, columnDDL(fromCol))
+			if fromCol.AutoNowAdd || fromCol.AutoNow {
+				up = dropAutoNowTriggerSQL(to.Name, colName) + ";\n" + up
+				down += ";\n" + autoNowFuncSQL + ";\n" + createAutoNowTriggerSQL(to.Name, colName, fromCol.AutoNow)
+			}
+			ops = append(ops, Op{Up: up, Down: down})
 		default:
 			ops = append(ops, diffColumn(to.Name, fromCol, toCol)...)
+			ops = append(ops, diffAutoNow(to.Name, colName, fromCol, toCol)...)
 		}
 	}
 	return ops
@@ -261,7 +268,12 @@ func createTableSQL(t Table) string {
 	for _, name := range names {
 		defs = append(defs, columnDDL(t.Columns[name]))
 	}
-	return fmt.Sprintf("CREATE TABLE %s (\n  %s\n)", orm.QuoteIdent(t.Name), strings.Join(defs, ",\n  "))
+	sql := fmt.Sprintf("CREATE TABLE %s (\n  %s\n)", orm.QuoteIdent(t.Name), strings.Join(defs, ",\n  "))
+	// 带 auto_now 列的表：建表后追加触发器（同一条 Op 里多条语句，pgx 支持多语句 Exec）。
+	for _, stmt := range autoNowTriggerStatements(t) {
+		sql += ";\n" + stmt
+	}
+	return sql
 }
 
 // dropTableSQL 生成删表语句。
@@ -307,6 +319,84 @@ func indexName(table, column string) string {
 // fkConstraintName 返回外键约束的默认命名（建表/加列时用的名字）。
 func fkConstraintName(table, column string) string {
 	return table + "_" + column + "_fkey"
+}
+
+// autoNowFuncSQL 是所有 auto_now 触发器共享的时间函数（幂等创建）。
+// TG_ARGV[0] 传列名，jsonb_populate_record 只改那一列，其余列原样保留。
+const autoNowFuncSQL = `CREATE OR REPLACE FUNCTION gj_autonow_set() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW := jsonb_populate_record(NEW, jsonb_build_object(TG_ARGV[0], to_jsonb(now())));
+  RETURN NEW;
+END $$`
+
+// autoNowTriggerName 返回 auto_now 触发器的命名。
+func autoNowTriggerName(table, column string) string {
+	return "gj_autonow_" + table + "_" + column + "_trg"
+}
+
+// createAutoNowTriggerSQL 生成创建触发器的 SQL；alsoUpdate=true 对应 auto_now
+// （INSERT OR UPDATE），false 对应 auto_now_add（仅 INSERT）。
+func createAutoNowTriggerSQL(table, column string, alsoUpdate bool) string {
+	events := "BEFORE INSERT"
+	if alsoUpdate {
+		events = "BEFORE INSERT OR UPDATE"
+	}
+	lit := strings.ReplaceAll(column, "'", "''")
+	return fmt.Sprintf("CREATE TRIGGER %s %s ON %s FOR EACH ROW EXECUTE FUNCTION gj_autonow_set('%s')",
+		orm.QuoteIdent(autoNowTriggerName(table, column)), events, orm.QuoteIdent(table), lit)
+}
+
+// dropAutoNowTriggerSQL 生成删除触发器的 SQL（IF EXISTS 保证幂等）。
+func dropAutoNowTriggerSQL(table, column string) string {
+	return fmt.Sprintf("DROP TRIGGER IF EXISTS %s ON %s",
+		orm.QuoteIdent(autoNowTriggerName(table, column)), orm.QuoteIdent(table))
+}
+
+// autoNowTriggerStatements 返回一张表所有 auto_now 列的「创建触发器」语句（按列名排序，稳定输出）。
+// 若无 auto_now 列返回 nil。
+func autoNowTriggerStatements(t Table) []string {
+	names := make([]string, 0)
+	for name, c := range t.Columns {
+		if c.AutoNowAdd || c.AutoNow {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return nil
+	}
+	out := []string{autoNowFuncSQL}
+	for _, name := range names {
+		out = append(out, createAutoNowTriggerSQL(t.Name, name, t.Columns[name].AutoNow))
+	}
+	return out
+}
+
+// diffAutoNow 比较一个列的 auto_now/auto_now_add 标记，返回触发器增删的 Op。
+// 两列标记都相同时返回 nil。
+func diffAutoNow(tblName, colName string, from, to Column) []Op {
+	if from.AutoNow == to.AutoNow && from.AutoNowAdd == to.AutoNowAdd {
+		return nil
+	}
+	oldOn := from.AutoNow || from.AutoNowAdd
+	newOn := to.AutoNow || to.AutoNowAdd
+	if !oldOn && newOn {
+		return []Op{{
+			Up:   autoNowFuncSQL + ";\n" + createAutoNowTriggerSQL(tblName, colName, to.AutoNow),
+			Down: dropAutoNowTriggerSQL(tblName, colName),
+		}}
+	}
+	if oldOn && !newOn {
+		return []Op{{
+			Up:   dropAutoNowTriggerSQL(tblName, colName),
+			Down: autoNowFuncSQL + ";\n" + createAutoNowTriggerSQL(tblName, colName, from.AutoNow),
+		}}
+	}
+	// auto_now_add <-> auto_now：重建触发器（事件集变了）
+	return []Op{{
+		Up:   dropAutoNowTriggerSQL(tblName, colName) + ";\n" + createAutoNowTriggerSQL(tblName, colName, to.AutoNow),
+		Down: dropAutoNowTriggerSQL(tblName, colName) + ";\n" + createAutoNowTriggerSQL(tblName, colName, from.AutoNow),
+	}}
 }
 
 // canonicalType 只收敛「真正等价」的类型别名，保留整型宽度与长度/精度修饰。

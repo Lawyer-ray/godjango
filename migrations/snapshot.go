@@ -25,6 +25,10 @@ type Column struct {
 	// IndexName 是单列普通索引名（非唯一、非主键）；空表示无索引。
 	// 默认命名为 <table>_<col>_idx；与 DB 读回的名字不同时会生成 DROP+CREATE（索引重命名）。
 	IndexName string
+	// AutoNowAdd/AutoNow 表示该列由 DB 触发器维护时间（对应 orm tag auto_now_add / auto_now）。
+	// 触发器名 gj_autonow_<table>_<col>_trg，函数 gj_autonow_set()（见 diff.go）。
+	AutoNowAdd bool
+	AutoNow    bool
 }
 
 // Table 是一张表的列集合，键为列名。
@@ -58,6 +62,9 @@ func SnapshotFromModels(models []*orm.Meta) *Snapshot {
 				PK:       f.PK,
 				Auto:     f.Auto,
 				Default:  f.Default,
+				// DB 触发器维护的时间列
+				AutoNowAdd: f.AutoNowAdd,
+				AutoNow:    f.AutoNow,
 			}
 			if f.Kind == orm.KindFK {
 				col.FKTable = f.FKTable
@@ -232,7 +239,69 @@ func SnapshotFromDB(ctx context.Context, e orm.Execer) (*Snapshot, error) {
 		tbl.Columns[x.column] = col
 		snap.Tables[x.table] = tbl
 	}
+
+	// auto_now / auto_now_add 的 DB 触发器（gj_autonow_*）。
+	autoCols, err := autoNowTriggers(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	for tblName, cols := range autoCols {
+		tbl, ok := snap.Tables[tblName]
+		if !ok {
+			continue
+		}
+		for colName, tgtype := range cols {
+			col, ok := tbl.Columns[colName]
+			if !ok {
+				continue
+			}
+			if tgtype&16 != 0 {
+				col.AutoNow = true // BEFORE INSERT OR UPDATE
+			} else {
+				col.AutoNowAdd = true // BEFORE INSERT
+			}
+			tbl.Columns[colName] = col
+		}
+		snap.Tables[tblName] = tbl
+	}
 	return snap, nil
+}
+
+// autoNowTriggers 读 gj_autonow_* 触发器覆盖的列：table -> column -> tgtype。
+// tgargs 是 NUL 分隔的触发器参数（第一个就是列名）；tgtype bit4(16)=UPDATE。
+func autoNowTriggers(ctx context.Context, e orm.Execer) (map[string]map[string]int, error) {
+	rows, err := e.Query(ctx, `
+		SELECT c.relname, encode(t.tgargs, 'escape'), t.tgtype
+		FROM pg_trigger t
+		JOIN pg_class c ON c.oid = t.tgrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE NOT t.tgisinternal AND n.nspname = current_schema()
+		  AND t.tgname LIKE 'gj_autonow_%'`)
+	if err != nil {
+		return nil, fmt.Errorf("migrations: 读取 auto_now 触发器失败: %w", err)
+	}
+	defer rows.Close()
+
+	out := map[string]map[string]int{}
+	for rows.Next() {
+		var tbl, args string
+		var tgtype int
+		if err := rows.Scan(&tbl, &args, &tgtype); err != nil {
+			return nil, fmt.Errorf("migrations: 扫描 auto_now 触发器失败: %w", err)
+		}
+		col := strings.SplitN(args, `\000`, 2)[0]
+		if col == "" {
+			continue
+		}
+		if out[tbl] == nil {
+			out[tbl] = map[string]int{}
+		}
+		out[tbl][col] = tgtype
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("migrations: 读取 auto_now 触发器失败: %w", err)
+	}
+	return out, nil
 }
 
 // fkRef 是一条外键信息。
