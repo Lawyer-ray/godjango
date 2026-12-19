@@ -29,6 +29,6 @@
 
 ## 测试盲区（复核者点名）
 
-1. `(*Site).handleError`：update 校验失败 POST 回显 400 分支 + 非法筛选值 GET→400 —— 仍未补测（记入 DESIGN §9）
-2. `(*ModelAdmin[T]).list`：表头/行单元格数一致 + filter+q+sort+page 组合 —— 仍未补测（记入 DESIGN §9）
+1. `(*Site).handleError`：update 校验失败 POST 回显 400 分支 + 非法筛选值 GET→400 —— ✅ 已补测 `e8ac871`：`TestUpdateValidationErrorRenders400` / `TestListInvalidFilterValueReturns400`
+2. `(*ModelAdmin[T]).list`：表头/行单元格数一致 + filter+q+sort+page 组合 —— ✅ 已补测 `e8ac871`：`TestListTableShape`
 3. `auth.VerifyPassword` 空/畸形参数与 `SetPermissions/HasPermission` 并发 —— ✅ 已补测 `d4b3cd9`：`TestVerifyPasswordRejectsEmptyHashAndBadParams` / `TestPermissionConcurrentAccess`

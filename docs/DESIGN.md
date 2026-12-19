@@ -107,8 +107,7 @@
 - 没有 `F()` 表达式与数据库侧自增（`UPDATE ... SET x = x + 1` 只能读改写）。
 - 没有 `prefetch_related` 的多层嵌套（仅一层 FK）。
 - 迁移 diff 不处理外键约束改名/索引重命名；Diff 不比较 Auto（serial↔bigint）位。
-- Admin：无权限控制（需与 `auth` 组合，当前靠外层中间件）、无批量 action；
-  两处未补测（`handleError` 的 update 400 分支与非法筛选值 GET→400、列表表头/行单元格数断言与 filter+q+sort+page 组合）。
+- Admin：无权限控制（需与 `auth` 组合，当前靠外层中间件）、无批量 action。
 - 无连接池/读写分离配置项（用 pgxpool 默认）。
 - 模型生命周期只支持进程内 signals，跨进程需外部总线。
 
