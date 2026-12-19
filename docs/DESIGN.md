@@ -114,12 +114,14 @@
 | 迁移 diff 的外键/索引/Auto 位 | `diffForeignKeys`（仅引用表在快照内时才发 Op）/ 普通索引 DROP+CREATE / `bigint↔bigserial`；`orm` tag `index` | `db03936` |
 | Admin 权限 + 批量 action | `Options.Permission` + `Site.SetAuth(mgr)`（401/403，按 `.view/.add/.change/.delete`）；`ModelAdmin.AddAction` + 内置 `delete_selected` + `POST /admin/<table>/action/` | `7ac0bb1` |
 | 跨进程 signals | `signals.NewPGTransport(ctx, dsn, channel)`（PG LISTEN/NOTIFY，零新依赖）；`Emit`=本地 Bus+NOTIFY，`Listen` 注入本地 Bus + origin 去重 | `935c04f` |
+| 事务上下文自动传播 | `db.TransactionCtx(ctx, fn)`：fn 内直接调 `Create/Save/Delete/QuerySet.*/Update` 自动落在同一事务（无需 `WithExec`） | `ebc56dd` |
+| `auto_now` 数据库触发器 | `migrations` 生成 `gj_autonow_set()` + `gj_autonow_<table>_<col>_trg` 触发器（auto_now=INSERT OR UPDATE，auto_now_add=INSERT）；`SnapshotFromDB` 读回 | `5a86824` |
+| 反向一对多关系 | `orm.PrefetchMany(ctx, e, items, "Books")`（[]R / []*R，按子表 FKTable 自动推断外键；`db:"-;many=<table>.<col>"` 可显式指定） | `5711305` |
+| 大 payload 跨进程事件 | 超 8000 字节自动落 `gj_signal_outbox` 表 + NOTIFY 带引用 id；`Listen` 取走即删；`CleanupOutbox` 兜底清理 | `74ee5b5` |
 
 仍然存在的边界（有意为之，非缺口）：
 
-- `auto_now/auto_now_add` 仍只在 Go 侧赋值（不做 DB 触发器）。
-- 读写分离不保证事务内强一致（事务里要读自己写的请用 `WithExec(tx)`）。
-- `PrefetchNested` 只按「<关联名>ID」或 `fk=` 标签找外键，不支持自定义 `related_name` 反向关系。
-- PG NOTIFY payload 有 8000 字节上限（超限会报错，不静默截断）。
+- 读写分离不保证事务内强一致（事务里要读自己写的请用 `WithExec(tx)` 或 `TransactionCtx`）。
+- PG NOTIFY 本身仍有 8000 字节上限；超过时走 outbox 表回退（而非静默截断，也不报错）。
 
 > 复核 P0/P1/P2 的处置记录逐条见 `docs/agents/review-*.md`（均已标到提交号）。

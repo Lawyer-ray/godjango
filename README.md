@@ -93,6 +93,9 @@ docs/agents/       多 agent 并行切片与复核记录
 ## 能力边界
 
 原先的 7 项缺口（F 表达式 / only-defer / 多层 prefetch / 读写分离 / 迁移 FK·索引·Auto 位 /
-Admin 权限与批量 action / 跨进程 signals）已全部补齐，详见 `docs/DESIGN.md` §9 的「能力补齐记录」与
-「仍然存在的边界」（auto_now 仅 Go 侧赋值、读写分离不保证事务内强一致、无 related_name 反向关系、
-PG NOTIFY 8000 字节上限）。
+Admin 权限与批量 action / 跨进程 signals）此后又追补 4 项（TransactionCtx 事务上下文自动传播 /
+`auto_now` DB 触发器 / `PrefetchMany` 反向一对多 / 大 payload outbox 回退），详见
+`docs/DESIGN.md` §9 的「能力补齐记录」。
+
+仅剩两条有意为之的边界：读写分离不保证事务内强一致（用 `WithExec(tx)` 或 `TransactionCtx`）；
+PG NOTIFY 本身 8000 字节上限（超长走 `gj_signal_outbox` 表回退）。
