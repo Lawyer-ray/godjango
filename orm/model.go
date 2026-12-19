@@ -48,7 +48,14 @@ func insertModel[T any](ctx context.Context, e Execer, m *Meta, item *T) error {
 		args = append(args, val)
 		phs = append(phs, fmt.Sprintf("$%d", len(args)))
 	}
-	sql := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", quoteIdent(m.Table), strings.Join(cols, ", "), strings.Join(phs, ", "))
+	// 只有自增主键等无可插入列时，PG 不接受 `INSERT INTO t () VALUES ()`，
+	// 必须用 `DEFAULT VALUES` 语法。
+	var sql string
+	if len(cols) == 0 {
+		sql = fmt.Sprintf("INSERT INTO %s DEFAULT VALUES", quoteIdent(m.Table))
+	} else {
+		sql = fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", quoteIdent(m.Table), strings.Join(cols, ", "), strings.Join(phs, ", "))
+	}
 	if m.PK != nil && m.PK.Auto {
 		sql += fmt.Sprintf(" RETURNING %s", quoteIdent(m.PK.Column))
 		var id int64
@@ -85,6 +92,15 @@ func updateModel[T any](ctx context.Context, e Execer, m *Meta, item *T) (bool, 
 		}
 		args = append(args, val)
 		sets = append(sets, fmt.Sprintf("%s = $%d", quoteIdent(f.Column), len(args)))
+	}
+	if len(sets) == 0 {
+		// 模型只有主键列：没有可 SET 的字段，改为检查该行是否存在。
+		var exists bool
+		sql := fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s WHERE %s = $1)", quoteIdent(m.Table), quoteIdent(m.PK.Column))
+		if err := e.QueryRow(ctx, sql, pkVal).Scan(&exists); err != nil {
+			return false, fmt.Errorf("orm: 更新失败: %w", err)
+		}
+		return exists, nil
 	}
 	args = append(args, pkVal)
 	sql := fmt.Sprintf("UPDATE %s SET %s WHERE %s = $%d", quoteIdent(m.Table), strings.Join(sets, ", "), quoteIdent(m.PK.Column), len(args))
@@ -232,44 +248,4 @@ func GetByPKWith[T any](ctx context.Context, e Execer, pk any) (*T, error) {
 	}
 	sql := fmt.Sprintf("SELECT %s FROM %s AS %s WHERE %s = $1", selectColumns(m), quoteIdent(m.Table), quoteIdent("t"), aliasCol("t", m.PK.Column))
 	return queryRowContext[T](ctx, e, sql, m, pk)
-}
-
-// SelectRelated 预取外键目标：对已返回的 items 按 FK 字段批量查询关联表并回填。
-// fkField 是 FK 字段的 Go 名；返回已加载的外键值仍由调用方使用 FKs 映射查询。
-func prefetchFK[T any, R any](ctx context.Context, q *QuerySet[T], items []T, fkField string) (map[any]*R, error) {
-	f := q.meta.FieldByGoName(fkField)
-	if f == nil || f.Kind != KindFK {
-		return nil, fmt.Errorf("orm: %s 不是外键字段", fkField)
-	}
-	ids := make([]any, 0, len(items))
-	seen := map[any]bool{}
-	rv := reflect.ValueOf(items)
-	for i := 0; i < rv.Len(); i++ {
-		v := rv.Index(i).FieldByName(fkField).Interface()
-		if v == nil {
-			continue
-		}
-		if !seen[v] {
-			seen[v] = true
-			ids = append(ids, v)
-		}
-	}
-	if len(ids) == 0 {
-		return map[any]*R{}, nil
-	}
-	receivers, err := NewQuerySet[R](q.db).WithExec(q.execer()).Filter(New("id", "IN", ids)).All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	metaR, err := MetaOfType(reflect.TypeOf((*R)(nil)).Elem())
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[any]*R, len(receivers))
-	for i := range receivers {
-		r := receivers[i]
-		pk := reflect.ValueOf(&r).Elem().FieldByName(metaR.PK.GoName).Interface()
-		out[pk] = &receivers[i]
-	}
-	return out, nil
 }
