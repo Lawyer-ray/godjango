@@ -114,6 +114,63 @@ type Execer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// txKey 是存当前事务句柄的 context key。
+type txKey struct{}
+
+// txFrom 从 ctx 取事务句柄（存在则说明处在 TransactionCtx 内）。
+func txFrom(ctx context.Context) (Execer, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	tx, ok := ctx.Value(txKey{}).(Execer)
+	return tx, ok
+}
+
+// readExecer 返回只读查询应使用的 Execer：上下文里的事务 > 读池 > 主池。
+func (db *DB) readExecer(ctx context.Context) Execer {
+	if tx, ok := txFrom(ctx); ok {
+		return tx
+	}
+	return db.reader()
+}
+
+// writeExecer 返回写操作应使用的 Execer：上下文里的事务 > 主池。
+func (db *DB) writeExecer(ctx context.Context) Execer {
+	if tx, ok := txFrom(ctx); ok {
+		return tx
+	}
+	return db.Pool
+}
+
+// TransactionCtx 与 Transaction 相同，但会向 fn 传入一个绑定了事务的 ctx：
+// 在 fn 内直接调用 orm.Create(ctx, db, ...)、orm.NewQuerySet[T](db)...All(ctx)
+// 就会自动落在同一个事务里（无需手动 WithExec / CreateWith）。
+//
+// 用法：db.TransactionCtx(ctx, func(ctx context.Context) error { ... })
+func (db *DB) TransactionCtx(ctx context.Context, fn func(ctx context.Context) error, opts ...TransactionOptions) error {
+	var txOpts pgx.TxOptions
+	if len(opts) > 0 {
+		o := opts[0]
+		txOpts.IsoLevel = o.Isolation
+		if o.ReadOnly {
+			txOpts.AccessMode = pgx.ReadOnly
+		}
+	}
+	tx, err := db.Pool.BeginTx(ctx, txOpts)
+	if err != nil {
+		return fmt.Errorf("orm: 开启事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := fn(context.WithValue(ctx, txKey{}, tx)); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("orm: 提交事务失败: %w", err)
+	}
+	return nil
+}
+
 // TransactionOptions 是事务选项。
 //
 // 隔离级别与只读通过 pgx.TxOptions 传给 BeginTx（由驱动拼协议），

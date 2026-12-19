@@ -122,7 +122,7 @@ func (q *QuerySet[T]) Update(ctx context.Context, vals map[string]any) (int64, e
 	}
 	sql := fmt.Sprintf("UPDATE %s AS %s SET %s%s",
 		quoteIdent(q.meta.Table), quoteIdent("t"), strings.Join(sets, ", "), where)
-	tag, err := q.writeExecer().Exec(ctx, sql, args...)
+	tag, err := q.writeExecer(ctx).Exec(ctx, sql, args...)
 	if err != nil {
 		return 0, fmt.Errorf("orm: Update 失败: %w", err)
 	}

@@ -166,7 +166,7 @@ func Create[T any](ctx context.Context, db *DB, item *T) error {
 	}
 	db.Register(m)
 	signals.EmitPreSave(m.Table, pkOf(m, reflect.ValueOf(item).Elem()))
-	if err := insertModel(ctx, db.Pool, m, item); err != nil {
+	if err := insertModel(ctx, db.writeExecer(ctx), m, item); err != nil {
 		return err
 	}
 	signals.EmitPostSave(m.Table, pkOf(m, reflect.ValueOf(item).Elem()))
@@ -198,13 +198,13 @@ func Save[T any](ctx context.Context, db *DB, item *T) error {
 	rv := reflect.ValueOf(item).Elem()
 	signals.EmitPreSave(m.Table, pkOf(m, rv))
 	if rv.FieldByName(m.PK.GoName).IsZero() {
-		if err := insertModel(ctx, db.Pool, m, item); err != nil {
+		if err := insertModel(ctx, db.writeExecer(ctx), m, item); err != nil {
 			return err
 		}
 		signals.EmitPostSave(m.Table, pkOf(m, rv))
 		return nil
 	}
-	ok, err := updateModel(ctx, db.Pool, m, item)
+	ok, err := updateModel(ctx, db.writeExecer(ctx), m, item)
 	if err != nil {
 		return err
 	}
@@ -252,7 +252,7 @@ func Delete[T any](ctx context.Context, db *DB, item *T) (bool, error) {
 	rv := reflect.ValueOf(item).Elem()
 	pk := rv.FieldByName(m.PK.GoName).Interface()
 	signals.EmitPreDelete(m.Table, pk)
-	ok, err := deleteModel(ctx, db.Pool, m, pk)
+	ok, err := deleteModel(ctx, db.writeExecer(ctx), m, pk)
 	if err != nil {
 		return ok, err
 	}
@@ -270,7 +270,7 @@ func DeleteByPK[T any](ctx context.Context, db *DB, pk any) (bool, error) {
 	}
 	db.Register(m)
 	signals.EmitPreDelete(m.Table, pk)
-	ok, err := deleteModel(ctx, db.Pool, m, pk)
+	ok, err := deleteModel(ctx, db.writeExecer(ctx), m, pk)
 	if err != nil {
 		return ok, err
 	}
@@ -288,7 +288,7 @@ func GetByPK[T any](ctx context.Context, db *DB, pk any) (*T, error) {
 	}
 	db.Register(m)
 	sql := fmt.Sprintf("SELECT %s FROM %s AS %s WHERE %s = $1", selectColumns(m), quoteIdent(m.Table), quoteIdent("t"), aliasCol("t", m.PK.Column))
-	return queryRowContext[T](ctx, db.Pool, sql, m, pk)
+	return queryRowContext[T](ctx, db.readExecer(ctx), sql, m, pk)
 }
 
 // GetByPKWith 在事务中按主键取一行。

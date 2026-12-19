@@ -292,7 +292,7 @@ func (q *QuerySet[T]) Values(ctx context.Context) ([]map[string]any, error) {
 	if q.offset > 0 {
 		fmt.Fprintf(&b, " OFFSET %d", q.offset)
 	}
-	rows, err := q.execer().Query(ctx, b.String(), args...)
+	rows, err := q.execer(ctx).Query(ctx, b.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("orm: Values 查询失败: %w", err)
 	}

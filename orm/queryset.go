@@ -239,20 +239,20 @@ func (q *QuerySet[T]) selectSQL() (string, []any, error) {
 	return b.String(), args, nil
 }
 
-// execer 返回只读查询应使用的 Execer：事务绑定优先，其次读池（若有），否则主池。
-func (q *QuerySet[T]) execer() Execer {
+// execer 返回只读查询应使用的 Execer：显式绑定（WithExec）> ctx 里的事务 > 读池 > 主池。
+func (q *QuerySet[T]) execer(ctx context.Context) Execer {
 	if q.exec != nil {
 		return q.exec
 	}
-	return q.db.reader()
+	return q.db.readExecer(ctx)
 }
 
-// writeExecer 返回写操作（Update）应使用的 Execer：事务绑定优先，否则主池。
-func (q *QuerySet[T]) writeExecer() Execer {
+// writeExecer 返回写操作（Update）应使用的 Execer：显式绑定 > ctx 里的事务 > 主池。
+func (q *QuerySet[T]) writeExecer(ctx context.Context) Execer {
 	if q.exec != nil {
 		return q.exec
 	}
-	return q.db.Pool
+	return q.db.writeExecer(ctx)
 }
 
 // All 执行查询并返回全部结果。
@@ -264,7 +264,7 @@ func (q *QuerySet[T]) All(ctx context.Context) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.execer().Query(ctx, sql, args...)
+	rows, err := q.execer(ctx).Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("orm: 查询失败: %w", err)
 	}
@@ -289,7 +289,7 @@ func (q *QuerySet[T]) allJoined(ctx context.Context) ([]T, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.execer().Query(ctx, sql, args...)
+	rows, err := q.execer(ctx).Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("orm: 关联查询失败: %w", err)
 	}
@@ -334,7 +334,7 @@ func (q *QuerySet[T]) Count(ctx context.Context) (int64, error) {
 	}
 	sql := fmt.Sprintf("SELECT COUNT(*) FROM %s AS %s%s", quoteIdent(q.meta.Table), quoteIdent("t"), where)
 	var n int64
-	if err := q.execer().QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+	if err := q.execer(ctx).QueryRow(ctx, sql, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("orm: Count 失败: %w", err)
 	}
 	return n, nil
@@ -354,7 +354,7 @@ func (q *QuerySet[T]) Exists(ctx context.Context) (bool, error) {
 	}
 	sql := fmt.Sprintf("SELECT 1 FROM %s AS %s%s LIMIT 1", quoteIdent(q.meta.Table), quoteIdent("t"), where)
 	var one int
-	err = q.execer().QueryRow(ctx, sql, args...).Scan(&one)
+	err = q.execer(ctx).QueryRow(ctx, sql, args...).Scan(&one)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -404,7 +404,7 @@ func (q *QuerySet[T]) Aggregate(ctx context.Context, exprs map[string]string) (*
 	}
 	sql := fmt.Sprintf("SELECT %s FROM %s AS %s%s", strings.Join(parts, ", "), quoteIdent(q.meta.Table), quoteIdent("t"), where)
 	res := &AggregateResult{values: map[string]any{}}
-	row := q.execer().QueryRow(ctx, sql, args...)
+	row := q.execer(ctx).QueryRow(ctx, sql, args...)
 	dests := make([]any, len(keys))
 	for i := range keys {
 		dests[i] = new(any)
