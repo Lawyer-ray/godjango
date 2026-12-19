@@ -61,7 +61,7 @@ func (q *Queue) prepareSchedules() ([]schedule, error) {
 		}
 		// cron 表达式可能语法合法但永远不可能命中（如 0 0 31 2 * = 2 月 31 日）：
 		// 提前算一次 next，零值说明该表达式永不触发，直接报错而不是静默空转。
-		if cs != nil && cs.next(time.Now()).IsZero() {
+		if cs != nil && cs.next(q.nowTime()).IsZero() {
 			return nil, fmt.Errorf("jobs: 定时规则 %q 的 cron 表达式永远不可能命中: %q", sp.name, sp.spec)
 		}
 		out = append(out, schedule{name: sp.name, task: sp.task, payload: payload, every: every, cron: cs})
@@ -94,22 +94,20 @@ func parseSpec(spec string) (time.Duration, *cronSpec, error) {
 func (q *Queue) runSchedule(ctx context.Context, s schedule) {
 	if s.cron != nil {
 		for {
-			next := s.cron.next(time.Now())
+			now := q.nowTime()
+			next := s.cron.next(now)
 			if next.IsZero() {
 				return
 			}
-			if !sleepUntil(ctx, next) {
+			if !sleepFor(ctx, next.Sub(now)) {
 				return
 			}
 			// 分钟桶作幂等键：多实例同时调度也只会有一条任务。
 			key := s.name + ":" + next.UTC().Format("200601021504")
 			if _, _, err := q.Enqueue(ctx, s.task, s.payload, WithUniqueKey(key), WithRunAt(next)); err != nil {
-				// ctx 取消 → 退出；其它错误（DB 抖动等）记录后继续下一轮，
-				// 不能当 ctx 取消静默吞掉（否则定时触发会无声永久丢失）。
-				if ctx.Err() != nil {
+				if q.handleScheduleEnqueueErr(ctx, s.name, err) {
 					return
 				}
-				q.logf("jobs: 定时规则 %s 入队失败: %v", s.name, err)
 			}
 		}
 	}
@@ -124,18 +122,32 @@ func (q *Queue) runSchedule(ctx context.Context, s schedule) {
 			// @every 按周期桶（触发时刻向周期取整）作幂等键，允许同一分钟内多次触发。
 			key := s.name + ":" + strconv.FormatInt(t.Truncate(s.every).UnixNano(), 10)
 			if _, _, err := q.Enqueue(ctx, s.task, s.payload, WithUniqueKey(key)); err != nil {
-				if ctx.Err() != nil {
+				if q.handleScheduleEnqueueErr(ctx, s.name, err) {
 					return
 				}
-				q.logf("jobs: 定时规则 %s 入队失败: %v", s.name, err)
 			}
 		}
 	}
 }
 
+// handleScheduleEnqueueErr 处理定时入队失败：ctx 已取消返回 true（调用方应退出）；
+// 其它错误（DB 抖动等）记录日志后返回 false，继续下一轮——
+// 不能当 ctx 取消静默吞掉（否则定时触发会无声永久丢失）。
+func (q *Queue) handleScheduleEnqueueErr(ctx context.Context, name string, err error) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	q.logf("jobs: 定时规则 %s 入队失败: %v", name, err)
+	return false
+}
+
 // sleepUntil 睡到 t；ctx 取消时返回 false。
 func sleepUntil(ctx context.Context, t time.Time) bool {
-	d := time.Until(t)
+	return sleepFor(ctx, time.Until(t))
+}
+
+// sleepFor 睡 d 时长；d <= 0 时立即返回（ctx 已取消则返回 false）。
+func sleepFor(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil
 	}

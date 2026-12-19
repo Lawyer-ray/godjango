@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,6 +45,10 @@ const ensureOutboxSQL = `CREATE TABLE IF NOT EXISTS gj_signal_outbox (
 	payload jsonb NOT NULL,
 	created_at timestamptz NOT NULL DEFAULT now()
 )`
+
+// randReader 是随机数来源；默认 crypto/rand.Reader，测试可替换（只影响本包，
+// 不动全局 crypto/rand.Reader，避免干扰 pgx/SCRAM 等其它并发使用方）。
+var randReader io.Reader = rand.Reader
 
 // PGTransport 是跨进程事件传输：发送走 pgxpool，监听占一条专用连接。
 type PGTransport struct {
@@ -76,7 +81,9 @@ func NewPGTransport(ctx context.Context, dsn, channel string) (*PGTransport, err
 	// 监听程序自己发的事件要跳过，否则同一事件会在本进程被处理两次。
 	// origin 用 16 字节随机数（进程级唯一）。
 	buf := make([]byte, 16)
-	if _, err := rand.Read(buf); err != nil {
+	// 用 io.ReadFull(rand.Reader) 而不是 crypto/rand.Read：后者在 Go 1.24+ 里读取
+	// 失败会直接 fatal，错误分支不可达也不可测；io.ReadFull 保留可传播的错误。
+	if _, err := io.ReadFull(randReader, buf); err != nil {
 		conn.Close(ctx)
 		pool.Close()
 		return nil, fmt.Errorf("signals: 生成 origin 失败: %w", err)
@@ -114,10 +121,7 @@ func (t *PGTransport) Notify(ctx context.Context, event string, payload any) err
 		}
 		raw = b
 	}
-	msg, err := json.Marshal(remoteMessage{Origin: t.origin, Event: event, Payload: raw})
-	if err != nil {
-		return fmt.Errorf("signals: 序列化跨进程消息失败: %w", err)
-	}
+	msg := marshalMessage(remoteMessage{Origin: t.origin, Event: event, Payload: raw})
 	if len(msg) > maxNotifyPayload {
 		// 超 8000 字节：正文存 gj_signal_outbox，NOTIFY 只带行号（小引用）。
 		body := raw
@@ -130,16 +134,19 @@ func (t *PGTransport) Notify(ctx context.Context, event string, payload any) err
 			event, string(body)).Scan(&id); err != nil {
 			return fmt.Errorf("signals: 大 payload 落表失败: %w", err)
 		}
-		refMsg, err := json.Marshal(remoteMessage{Origin: t.origin, Event: event, Ref: id})
-		if err != nil {
-			return fmt.Errorf("signals: 序列化大事件引用失败: %w", err)
-		}
-		msg = refMsg
+		msg = marshalMessage(remoteMessage{Origin: t.origin, Event: event, Ref: id})
 	}
 	if _, err := t.pool.Exec(ctx, "SELECT pg_notify($1, $2)", t.channel, string(msg)); err != nil {
 		return fmt.Errorf("signals: pg_notify 失败: %w", err)
 	}
 	return nil
+}
+
+// marshalMessage 把 remoteMessage 序列化为 JSON。Payload（若有）只来自
+// json.Marshal 的输出，Origin/Event 是普通字符串，Ref 是整数，因此序列化不会失败。
+func marshalMessage(m remoteMessage) []byte {
+	b, _ := json.Marshal(m)
+	return b
 }
 
 // Emit 同时发本地 Bus 与跨进程 NOTIFY。监听端会按 origin 跳过本进程发出的那条。

@@ -25,7 +25,9 @@ type listParams struct {
 	Q       string
 	Page    int
 	Sort    string
-	Filters map[string]string // 列名 → 等值筛选值
+	Filters map[string]string // 列名 → 等值筛选值（保留兼容）
+	// Conditions 是非等值筛选条件（多个条件按 AND 组合）。
+	Conditions []filterCondition
 }
 
 // listRow 是列表页的一行：主键（用于生成编辑/删除链接）与各展示列文本。
@@ -90,21 +92,27 @@ func (a *ModelAdmin[T]) options() Options { return a.opts }
 func (a *ModelAdmin[T]) list(ctx context.Context, p listParams) (*listResult, error) {
 	qs := orm.NewQuerySet[T](a.site.db)
 
-	// 筛选：只有 ListFilter 声明的字段参与等值过滤。
+	// 筛选：只有 ListFilter 声明的字段参与过滤；等值（Filters）与后缀条件（Conditions）按 AND 组合。
 	for _, name := range a.opts.ListFilter {
 		f := a.info.LookupField(name)
 		if f == nil {
 			continue
 		}
-		raw := strings.TrimSpace(p.Filters[f.Column])
-		if raw == "" {
-			continue
-		}
-		val, err := parseInputValue(f, raw)
+		next, err := a.applyFilter(qs, f, filterOpEqual, p.Filters[f.Column])
 		if err != nil {
-			return nil, &ValidationError{Messages: []string{fmt.Sprintf("筛选字段 %s 的值无效: %v", f.Column, err)}}
+			return nil, err
 		}
-		qs = qs.Filter(orm.New(f.Column, "=", val))
+		qs = next
+		for _, cond := range p.Conditions {
+			if cond.Column != f.Column {
+				continue
+			}
+			next, err = a.applyFilter(qs, f, cond.Op, cond.Value)
+			if err != nil {
+				return nil, err
+			}
+			qs = next
+		}
 	}
 
 	// 搜索：SearchFields 上的一组 ILIKE %q% 条件用 OR 合并成单个 Q。

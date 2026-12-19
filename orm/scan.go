@@ -42,16 +42,7 @@ func scanRow(rows pgx.Rows, m *Meta, dest any) error {
 	if elem.Type() != m.Type {
 		return fmt.Errorf("orm: Scan 目标类型 %s 与模型 %s 不符", elem.Type(), m.Type)
 	}
-	dests := make([]any, len(m.Fields))
-	for i, f := range m.Fields {
-		fv := elem.FieldByName(f.GoName)
-		if f.Nullable {
-			dests[i] = reflect.New(reflect.PtrTo(f.Type)).Interface()
-		} else {
-			dests[i] = reflect.New(f.Type).Interface()
-		}
-		_ = fv
-	}
+	dests := scanDest(m)
 	if err := rows.Scan(dests...); err != nil {
 		return err
 	}

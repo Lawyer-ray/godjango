@@ -4,10 +4,12 @@
 // 路由（由 Site.Handler 提供）：
 //
 //	GET      /admin/                          已注册表索引
-//	GET      /admin/<table>/                  列表（?page= ?q= ?sort= ?<col>=<val>）
+//	GET      /admin/<table>/                  列表（?page= ?q= ?sort= ?f_<col>=<val> 与 f_<col>__<op>=<val>）
 //	GET|POST /admin/<table>/new/              新建表单 / 提交创建
-//	GET|POST /admin/<table>/<pk>/change/      编辑表单 / 提交更新
+//	GET|POST /admin/<table>/<pk>/change/      编辑表单 / 提交更新（含 inline 子表区块）
 //	POST     /admin/<table>/<pk>/delete/      删除（303 跳回列表）
+//	POST     /admin/<table>/<pk>/inline/<inlineKey>/new/                 新增 inline 子行
+//	POST     /admin/<table>/<pk>/inline/<inlineKey>/delete/<childPK>/   删除 inline 子行
 package admin
 
 import (
@@ -19,6 +21,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -46,6 +49,8 @@ type Options struct {
 	// Actions 是列表页批量操作列表（内置 delete_selected 始终可用）。
 	// 一般用 ModelAdmin.AddAction 注册更类型安全的版本。
 	Actions []BulkAction
+	// Inlines 是编辑页上展示/增删的关联子表区块（新建页尚无主键时不展示）。
+	Inlines []Inline
 }
 
 // defaultPerPage 是列表默认每页行数。
@@ -97,10 +102,16 @@ func (s *Site) checkAuth(w http.ResponseWriter, r *http.Request, res resource, o
 	return true
 }
 
+// randReader 是随机数来源；默认 crypto/rand.Reader，测试可替换（只影响本包，
+// 不动全局 crypto/rand.Reader，避免干扰 pgx/SCRAM 等其它并发使用方）。
+var randReader io.Reader = rand.Reader
+
 // NewSite 创建一个后台站点（同时生成随机 CSRF 密钥）。
 func NewSite(db *orm.DB) *Site {
 	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
+	// 用 io.ReadFull(rand.Reader) 而不是 crypto/rand.Read：后者在 Go 1.24+ 里读取
+	// 失败会直接 runtime fatal（不可恢复、不可测）；io.ReadFull 保留错误供本函数 panic。
+	if _, err := io.ReadFull(randReader, secret); err != nil {
 		// crypto/rand 失败极罕见；退回时间无关的固定串会破坏 CSRF 语义，故直接 panic。
 		panic("admin: 无法生成 CSRF 密钥: " + err.Error())
 	}
@@ -238,6 +249,18 @@ func (s *Site) serveAdmin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.serveDelete(w, r, table, res, base, parts[1])
+	case len(parts) == 5 && parts[2] == "inline" && parts[4] == "new":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.serveInlineNew(w, r, table, res, base, parts[1], parts[3])
+	case len(parts) == 6 && parts[2] == "inline" && parts[4] == "delete":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.serveInlineDelete(w, r, table, res, base, parts[1], parts[3], parts[5])
 	default:
 		http.Error(w, "页面不存在", http.StatusNotFound)
 	}
@@ -320,6 +343,7 @@ type formPage struct {
 	Base      string
 	Fields    []formField
 	Errors    []string
+	Inlines   []inlinePage
 	CSRFToken string
 }
 
@@ -374,6 +398,33 @@ func (s *Site) serveList(w http.ResponseWriter, r *http.Request, table string, r
 		}
 		params.Filters[f.Column] = value
 		filters = append(filters, filterInput{Name: "f_" + f.Column, Value: value})
+
+		// 后缀筛选：?f_<col>__<suffix>=<v>，同一列可叠加多个后缀条件（AND）。
+		suffixPrefix := "f_" + f.Column + "__"
+		for _, sf := range filterSuffixes {
+			key := suffixPrefix + sf.Suffix
+			sv := query.Get(key)
+			filters = append(filters, filterInput{Name: key, Value: sv})
+			if strings.TrimSpace(sv) != "" {
+				params.Conditions = append(params.Conditions, filterCondition{
+					Column: f.Column, Op: sf.Op, Value: sv,
+				})
+			}
+		}
+		// 未知后缀直接 400，避免静默忽略用户写错的筛选条件。
+		for key := range query {
+			if !strings.HasPrefix(key, suffixPrefix) {
+				continue
+			}
+			suffix := strings.TrimPrefix(key, suffixPrefix)
+			if _, ok := filterSuffixSet[suffix]; ok {
+				continue
+			}
+			s.handleError(w, r, res, base, "", &ValidationError{Messages: []string{
+				fmt.Sprintf("筛选字段 %s 使用了未知后缀: %s", f.Column, suffix),
+			}})
+			return
+		}
 	}
 
 	result, err := res.list(ctx, params)
@@ -384,8 +435,8 @@ func (s *Site) serveList(w http.ResponseWriter, r *http.Request, table string, r
 
 	cols := make([]columnLink, 0, len(result.Columns))
 	for _, c := range result.Columns {
-		asc := buildListURL(base, listParams{Q: params.Q, Sort: c, Filters: params.Filters}, 1)
-		desc := buildListURL(base, listParams{Q: params.Q, Sort: "-" + c, Filters: params.Filters}, 1)
+		asc := buildListURL(base, listParams{Q: params.Q, Sort: c, Filters: params.Filters, Conditions: params.Conditions}, 1)
+		desc := buildListURL(base, listParams{Q: params.Q, Sort: "-" + c, Filters: params.Filters, Conditions: params.Conditions}, 1)
 		cols = append(cols, columnLink{Name: c, AscURL: asc, DescURL: desc})
 	}
 	page := listPage{
@@ -417,6 +468,9 @@ func buildListURL(base string, params listParams, page int) string {
 			vs.Set("f_"+k, v)
 		}
 	}
+	for _, c := range params.Conditions {
+		vs.Set("f_"+c.Column+"__"+string(c.Op), c.Value)
+	}
 	if page > 1 {
 		vs.Set("page", strconv.Itoa(page))
 	}
@@ -445,10 +499,20 @@ func (s *Site) serveForm(w http.ResponseWriter, r *http.Request, table string, r
 		title = "编辑 " + table + " #" + pk
 		action = base + url.PathEscape(pk) + "/change/"
 	}
+	var inlines []inlinePage
+	if forUpdate && len(res.options().Inlines) > 0 {
+		pages, err := buildInlinePages(r.Context(), s.db.Pool, res.options().Inlines, base, pk, s.csrfToken(table))
+		if err != nil {
+			s.handleError(w, r, res, base, pk, err)
+			return
+		}
+		inlines = pages
+	}
 	renderPage(w, status, "form", formPage{
 		Title: title, Action: action, Base: base,
 		Fields:    buildFormFields(res.meta(), values, forUpdate),
 		Errors:    errs,
+		Inlines:   inlines,
 		CSRFToken: s.csrfToken(table),
 	})
 }

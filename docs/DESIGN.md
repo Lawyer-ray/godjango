@@ -125,3 +125,54 @@
 - PG NOTIFY 本身仍有 8000 字节上限；超过时走 outbox 表回退（而非静默截断，也不报错）。
 
 > 复核 P0/P1/P2 的处置记录逐条见 `docs/agents/review-*.md`（均已标到提交号）。
+
+## 10. 新特性（2026-12-19 第二轮：对标 Django 表达力 + 差异化）
+
+### 10.1 ORM：Subquery / OuterRef / CountExpr、Case/When、ManyToMany
+
+- **渲染上下文**：`Expr.render` 改为 `func(*renderCtx, *[]any) (string, error)`，`renderCtx{meta, alias, outer}`。
+  顶层查询别名固定 `"t"`，子查询内层固定 `"sub"`；`F()` 按当前上下文别名渲染列，`OuterRef(field)`
+  在子查询内解析 `outer.meta` 并渲染成 `"t"."col"`；脱离子查询渲染 `OuterRef` 报错。
+- **`Subquery[T](qs)`**：把内层 `QuerySet[T]` 编译为 `(SELECT "sub"."col" FROM tbl AS "sub" WHERE ... [ORDER BY ...][LIMIT][OFFSET])`，
+  默认投影内层主键列，`Only(唯一列)` 时投影该列；参数按外层已用 args 继续编号，因此可直接放在
+  `Filter`/`Exclude` 右侧、`Update` 的 SET 值、`AnnotateExpr` 里。
+- **`QuerySet.CountExpr()`**：`(SELECT COUNT(*) FROM tbl AS "sub" WHERE ...)`，内层 ORDER BY/LIMIT/OFFSET 忽略。
+- **`AnnotateExpr(alias, Expr)`**：与 `Annotate(alias, rawSQL)` 并存；注解在 WHERE 之后编译，占位符与 args 顺序对齐。
+- **`Case(When(cond, then)...).Else(v)`**：`CASE WHEN <cond> THEN <val> ... ELSE <val> END`，cond 复用 Q 编译规则
+  （支持 Expr 右侧/OuterRef），then/else 可为普通值（占位符）或 Expr；可用于 `AnnotateExpr`、`Update`、`Filter` 右侧。
+- **`ManyToMany[T,R]`**：`EnsureM2MTable(ctx, e, table, ownerCol, targetCol)` 幂等建中间表
+  （联合主键 + 反向索引）；`NewManyToMany[T,R](db, table, ownerCol, targetCol)` 提供
+  `Add`（幂等、去重、校验 owner/target 存在）、`Remove`、`Set`（事务内替换）、`All`（`[]R`）、`IDs`、`Count`。
+- 限制：子查询只支持一层（别名固定 `"sub"`），不支持 `SelectRelated`/`SelectForUpdate`/`Defer`。
+
+### 10.2 migrations：RunPython 数据迁移、依赖图、Plan
+
+- `Op` 新增 `RunUp`/`RunDown`（json `run_up`/`run_down`，`omitempty`）；`MigrationFile` 新增 `Dependencies`（json `dependencies`，`omitempty`）。
+- `RegisterPython(name, fn)`：并发安全进程内注册表，同名覆盖，`fn=nil` 注销；`PythonFunc = func(ctx, orm.Execer) error`。
+- `WriteDataMigration(dir, name, runUp, runDown)`：写出数据迁移 JSON（序号沿用 `nextSeq`）；`runDown` 为空表示不可逆。
+- `WriteMigrationWithDeps(dir, name, ops, deps...)`：带依赖声明；旧 `WriteMigration` 签名不变。
+- `Migrate`：按依赖拓扑序（稳定：互不依赖保持文件名升序）应用；依赖必须已应用或位于本批待应用集合，缺失/成环报错且不应用任何迁移；
+  每个 Op 在单事务内执行 `up` SQL 或 `run_up` 函数（失败整份回滚）；同一 Op 的 up 侧或 down 侧同时声明 `up`+`run_up`/`down`+`run_down` 视为非法报错。
+- `Rollback`：按拓扑序逆序回退最近 steps 份（同层按序号降序），不先回退被后续迁移依赖的迁移；down 侧为空（含不可逆）跳过但删记录。
+- `Plan(ctx, db, dir)`：只读返回按拓扑序将应用的未应用迁移文件名，不建表不改库；依赖缺失/环/文件损坏报错。
+- 已知边界：`Rollback` 需读取全部已应用迁移文件构建依赖图，若记录表里有已应用但磁盘文件丢失会报错（已写入函数注释）。
+
+### 10.3 admin：非等值筛选、Inline 子表；auth：PG 持久化
+
+- **筛选**：`ListFilter` 声明的列支持 `?f_<col>__<suffix>=`，suffix ∈ `gt/gte/lt/lte/ne/contains/isnull/in`；
+  等值 `?f_<col>=` 与裸列名/GoName 兼容保持；同列多条件按 AND；非法值/未知后缀 400 ValidationError；`contains` 仅文本/JSON 列。
+- **Inline**：`Options.Inlines []Inline`，`Inline{Table, FKColumn, DisplayFields, Fields, Permission, PKColumn}`；
+  编辑页渲染子表区块（新建页不展示）；路由
+  `POST /admin/<table>/<pk>/inline/<inlineKey>/new/`、`POST .../inline/<inlineKey>/delete/<childPK>/`；
+  校验 CSRF、父表 `change` 权限与 `Inline.Permission`；字段白名单（非白名单字段 400）；删除同时按父 FK 限定防越权。
+- **auth PG 持久化**：`EnsureAuthTables(ctx, orm.Execer)` 幂等建 `auth_sessions`/`auth_permissions`/`auth_users`/`auth_groups`/`auth_user_groups`；
+  `NewPGStore(e)` 实现 `Store`；`NewPGPermissionStore(e)` 实现 `PermissionStore`（`SetPermissions/HasPermission/ListPermissions`）；
+  `Manager.SetPermissionStore(ps)` + `SetPermissionsContext`（写穿到存储，失败回落内存缓存）；最小 `CreateUser`/`VerifyUser`。
+
+### 10.4 测试与覆盖
+
+- 核心 7 包语句覆盖 **100.0%**（3655/3655）；`gobco -branch` 条件覆盖 **98.0%**（2136/2180，逐包 ≥95%）；脚本 `scripts/branchcov.sh`。
+- 新增真实 PG 测试：`orm/subquery_test.go`、`orm/case_test.go`、`orm/manytomany_test.go`、`orm/bench_features_test.go`；
+  `migrations/python_test.go`、`python_migrate_test.go`、`graph_test.go`、`plan_test.go`；
+  `admin/filter_test.go`、`filter_internal_test.go`、`inline_test.go`、`inline_internal_test.go`；`auth/pg_store_test.go`。
+- 与 Django 的能力/覆盖/基准对照见 `docs/DJANGO-COMPARE.md`。

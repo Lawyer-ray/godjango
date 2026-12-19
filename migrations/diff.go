@@ -8,11 +8,17 @@ import (
 	"github.com/Lawyer-ray/godjango/orm"
 )
 
-// Op 是一对可逆的 SQL 操作：Up 用于正向应用，Down 用于回退；
-// 两个字段各是一条完整 SQL 语句。
+// Op 是一对可逆的操作：Up/Down 是 SQL 语句，RunUp/RunDown 是通过
+// RegisterPython 注册的数据迁移（RunPython 等价）函数名。
+//
+// 同一个 Op 的 up 侧（Up 与 RunUp）只能声明其一，down 侧（Down 与 RunDown）
+// 也只能声明其一；同时声明视为非法迁移，Migrate / Rollback 会报错。
+// 某一侧两个字段都为空表示该侧无操作：正向跳过执行，回退也跳过（仍删除记录）。
 type Op struct {
-	Up   string `json:"up"`
-	Down string `json:"down"`
+	Up      string `json:"up"`
+	Down    string `json:"down"`
+	RunUp   string `json:"run_up,omitempty"`
+	RunDown string `json:"run_down,omitempty"`
 }
 
 // Diff 比较两个快照，得出把 from 变成 to 所需的操作序列。
@@ -220,9 +226,10 @@ func diffColumn(tblName string, from, to Column) []Op {
 		fd, td := normalizeDefault(from.Default), normalizeDefault(to.Default)
 		if fd != td {
 			if td == "" {
+				// 回退必须恢复旧默认值（to.Default 在这个分支里是空的，写出来会是非法 SQL）。
 				ops = append(ops, Op{
 					Up:   fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT", qt, qc),
-					Down: fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", qt, qc, to.Default),
+					Down: fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", qt, qc, from.Default),
 				})
 			} else {
 				ops = append(ops, Op{

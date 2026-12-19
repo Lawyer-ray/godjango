@@ -25,6 +25,7 @@ jobs:
       GODJANGO_TEST_MIGRATIONS_DSN: postgres://postgres:postgres@localhost:5432/godjango_test_migrations?sslmode=disable
       GODJANGO_TEST_ADMIN_DSN: postgres://postgres:postgres@localhost:5432/godjango_test_admin?sslmode=disable
       GODJANGO_TEST_JOBS_DSN: postgres://postgres:postgres@localhost:5432/godjango_test_jobs?sslmode=disable
+      GODJANGO_TEST_AUTH_DSN: postgres://postgres:postgres@localhost:5432/godjango_test_auth?sslmode=disable
       GODJANGO_DSN: postgres://postgres:postgres@localhost:5432/godjango_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +37,7 @@ jobs:
 
       - name: 创建测试库
         run: |
-          for db in godjango_test godjango_test_migrations godjango_test_admin godjango_test_jobs; do
+          for db in godjango_test godjango_test_migrations godjango_test_admin godjango_test_jobs godjango_test_auth; do
             PGPASSWORD=postgres psql -h localhost -U postgres -c "CREATE DATABASE $db;"
           done
 

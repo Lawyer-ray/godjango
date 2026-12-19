@@ -1,10 +1,11 @@
 package auth
 
 import (
-	"crypto/rand"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -27,8 +28,9 @@ type Manager struct {
 	cookieName string
 	ttl        time.Duration
 
-	permMu sync.RWMutex
-	perms  map[int64]map[string]struct{}
+	permMu    sync.RWMutex
+	perms     map[int64]map[string]struct{}
+	permStore PermissionStore
 }
 
 // NewManager 构造会话管理器。store 为 nil 时回退到空的 MemoryStore；
@@ -122,32 +124,85 @@ func (m *Manager) RequireAuth(next http.Handler) http.Handler {
 	})
 }
 
-// SetPermissions 整体替换 userID 的权限集合；不传权限即清空该用户权限。
-func (m *Manager) SetPermissions(userID int64, perms ...string) {
+// SetPermissionStore 挂接权限持久化存储：挂接后 SetPermissions 会同步写入存储，
+// HasPermission 以存储为准（存储出错时退回内存缓存）。ps 为 nil 表示只用内存缓存。
+func (m *Manager) SetPermissionStore(ps PermissionStore) {
 	m.permMu.Lock()
 	defer m.permMu.Unlock()
+	m.permStore = ps
+}
+
+// SetPermissions 整体替换 userID 的权限集合；不传权限即清空该用户权限。
+// 挂接了 PermissionStore 时同步写入存储（存储错误被忽略；需感知错误请用 SetPermissionsContext）。
+func (m *Manager) SetPermissions(userID int64, perms ...string) {
+	_ = m.SetPermissionsContext(context.Background(), userID, perms...)
+}
+
+// SetPermissionsContext 与 SetPermissions 相同，但把权限同步写入已挂接的 PermissionStore
+// 并返回存储错误。内存缓存始终会先更新，供存储不可用时回退。
+func (m *Manager) SetPermissionsContext(ctx context.Context, userID int64, perms ...string) error {
+	set := make(map[string]struct{}, len(perms))
+	cleaned := make([]string, 0, len(perms))
+	for _, p := range perms {
+		if p == "" {
+			continue
+		}
+		if _, dup := set[p]; dup {
+			continue
+		}
+		set[p] = struct{}{}
+		cleaned = append(cleaned, p)
+	}
+	m.permMu.Lock()
 	if m.perms == nil {
 		m.perms = make(map[int64]map[string]struct{})
 	}
-	set := make(map[string]struct{}, len(perms))
-	for _, p := range perms {
-		if p != "" {
-			set[p] = struct{}{}
-		}
-	}
 	if len(set) == 0 {
 		delete(m.perms, userID)
-		return
+	} else {
+		m.perms[userID] = set
 	}
-	m.perms[userID] = set
+	ps := m.permStore
+	m.permMu.Unlock()
+	if ps == nil {
+		return nil
+	}
+	if err := ps.SetPermissions(ctx, userID, cleaned); err != nil {
+		return fmt.Errorf("auth: 写入权限存储失败: %w", err)
+	}
+	return nil
 }
 
 // HasPermission 报告 userID 是否拥有 perm。
+// 挂接了 PermissionStore 时以存储为准；存储出错时退回内存缓存。
 func (m *Manager) HasPermission(userID int64, perm string) bool {
+	ok, err := m.HasPermissionContext(context.Background(), userID, perm)
+	if err == nil {
+		return ok
+	}
 	m.permMu.RLock()
 	defer m.permMu.RUnlock()
-	_, ok := m.perms[userID][perm]
-	return ok
+	_, cached := m.perms[userID][perm]
+	return cached
+}
+
+// HasPermissionContext 查询 userID 是否拥有 perm：挂接了 PermissionStore 时读存储，
+// 否则读内存缓存；存储错误会返回给调用方。
+func (m *Manager) HasPermissionContext(ctx context.Context, userID int64, perm string) (bool, error) {
+	m.permMu.RLock()
+	ps := m.permStore
+	m.permMu.RUnlock()
+	if ps == nil {
+		m.permMu.RLock()
+		defer m.permMu.RUnlock()
+		_, ok := m.perms[userID][perm]
+		return ok, nil
+	}
+	ok, err := ps.HasPermission(ctx, userID, perm)
+	if err != nil {
+		return false, fmt.Errorf("auth: 读取权限存储失败: %w", err)
+	}
+	return ok, nil
 }
 
 // RequirePermission 包装 next：未登录返回 401 JSON，已登录但缺少 perm 返回 403 JSON。
@@ -169,7 +224,9 @@ func (m *Manager) RequirePermission(perm string, next http.Handler) http.Handler
 // generateToken 生成会话令牌：32 字节随机数据的 RawURL 编码。
 func generateToken() (string, error) {
 	buf := make([]byte, tokenBytes)
-	if _, err := rand.Read(buf); err != nil {
+	// 用 io.ReadFull(rand.Reader) 而不是 crypto/rand.Read：后者在 Go 1.24+ 里读取
+	// 失败会直接 fatal，错误分支不可达也不可测；io.ReadFull 保留可传播的错误。
+	if _, err := io.ReadFull(randReader, buf); err != nil {
 		return "", fmt.Errorf("auth: 生成会话令牌失败: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
