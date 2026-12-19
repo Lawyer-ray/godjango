@@ -72,38 +72,31 @@ type Execer interface {
 }
 
 // TransactionOptions 是事务选项。
+//
+// 隔离级别与只读通过 pgx.TxOptions 传给 BeginTx（由驱动拼协议），
+// 不用字符串拼接 SQL——避免把 pgx.TxIsoLevel 这种具名 string 当注入面。
 type TransactionOptions struct {
-	ReadOnly     bool
-	Isolation    pgx.TxIsoLevel
-	SelectForUpd bool
+	ReadOnly  bool
+	Isolation pgx.TxIsoLevel
 }
 
 // Transaction 在一个事务中执行 fn；fn 返回错误时回滚，否则提交。
 // 用法：db.Transaction(ctx, func(tx Execer) error { ... })
 func (db *DB) Transaction(ctx context.Context, fn func(tx Execer) error, opts ...TransactionOptions) error {
-	tx, err := db.Pool.Begin(ctx)
+	var txOpts pgx.TxOptions
+	if len(opts) > 0 {
+		o := opts[0]
+		txOpts.IsoLevel = o.Isolation
+		if o.ReadOnly {
+			txOpts.AccessMode = pgx.ReadOnly
+		}
+	}
+	tx, err := db.Pool.BeginTx(ctx, txOpts)
 	if err != nil {
 		return fmt.Errorf("orm: 开启事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if len(opts) > 0 {
-		o := opts[0]
-		if o.ReadOnly || o.Isolation != "" {
-			iso := o.Isolation
-			if iso == "" {
-				iso = pgx.ReadCommitted
-			}
-			if _, err := tx.Exec(ctx, fmt.Sprintf("SET TRANSACTION ISOLATION LEVEL %s", iso)); err != nil {
-				return fmt.Errorf("orm: 设置隔离级别失败: %w", err)
-			}
-			if o.ReadOnly {
-				if _, err := tx.Exec(ctx, "SET TRANSACTION READ ONLY"); err != nil {
-					return fmt.Errorf("orm: 设置只读事务失败: %w", err)
-				}
-			}
-		}
-	}
 	if err := fn(tx); err != nil {
 		return err
 	}
