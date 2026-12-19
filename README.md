@@ -21,7 +21,7 @@
 - **Signals（`signals`）**：进程内事件总线 `Bus`；`orm` 的 Create/Save/Delete 自动发 `PreSave/PostSave/PreDelete/PostDelete`；单回调 panic 隔离；`PGTransport` 用 PostgreSQL `LISTEN/NOTIFY` 做跨进程事件（零新依赖），超 8000 字节 payload 自动落 `gj_signal_outbox` 表并由 NOTIFY 传引用。
 - **任务队列（`jobs`）**：PostgreSQL 表 `gj_jobs` 做队列，`FOR UPDATE SKIP LOCKED` 并发领取；失败重试 + 指数退避；worker 崩溃租约回收（5 分钟）；唯一键幂等入队；`@every <duration>` 与 5 段 cron 定时任务。
 - **SSE（`sse`）**：`Broker` 广播 + 标准 `text/event-stream` Handler（心跳、重试帧、慢消费者丢弃计数、写超时）+ `PublishHandler`（POST JSON 广播）；附带 1000 并发压测脚本 `scripts/ssebench`。
-- **工程质量**：`go test -race` 全绿；核心 7 包语句覆盖率 **77.7%**（每包 ≥ 73%）；3 份独立对抗式复核报告与修复记录（`docs/agents/`）；`cmd/demo` 一键全栈演示。
+- **工程质量**：`go test -race` 全绿；核心 7 包语句覆盖率 **100.0%**（每包 100%，264 个测试）；3 份独立对抗式复核报告与修复记录（`docs/agents/`）；`cmd/demo` 一键全栈演示。
 
 ## 安装
 
@@ -272,16 +272,18 @@ go run ./scripts/ssebench -n 1000  # SSE 1000 并发压测
 
 | 包 | 语句覆盖率 |
 |---|---:|
-| `admin` | 78.4% |
-| `auth` | 92.6% |
-| `jobs` | 73.2% |
-| `migrations` | 76.7% |
-| `orm` | 77.2% |
-| `signals` | 74.8% |
-| `sse` | 86.7% |
-| **核心 7 包合计** | **77.7%** |
+| `admin` | 100.0% |
+| `auth` | 100.0% |
+| `jobs` | 100.0% |
+| `migrations` | 100.0% |
+| `orm` | 100.0% |
+| `signals` | 100.0% |
+| `sse` | 100.0% |
+| **核心 7 包合计** | **100.0%** |
 
-- `go test -race -count=1 ./...`：7 个测试包全绿（108 个测试）。
+> 口径：核心 7 个库包的 Go 语句覆盖率（`go test -coverprofile=... -covermode=atomic ./admin ./auth ./jobs ./migrations ./orm ./signals ./sse` 后 `go tool cover -func` 的 total）。`cmd/demo`、`scripts/ssebench`、`testutil` 是入口/测试夹具，不计入；每个函数均 100.0%，无不可达死代码（测试过程中发现并删除的不可达分支在提交说明里逐条记录）。
+
+- `go test -race -count=1 ./...`：7 个测试包全绿（264 个测试函数）。
 - `go run ./scripts/ssebench -n 1000`：`connections=1000 errors=0 p50_ms=124.49 p95_ms=191.65 p99_ms=197.76`
   （`-publish` 模式 p50 95.68 / p95 122.00 / p99 126.10；数值随机器负载波动，以同机重复测量为准）。
 - 基准（`BenchmarkMetaOf` ≈ 27 ns/op 零分配、`BenchmarkPublish` ≈ 200 ns/op 零分配、`BenchmarkQuerySetFilter` ≈ 150 µs/op 含真实 PG 往返）见 `docs/BENCH.md`。

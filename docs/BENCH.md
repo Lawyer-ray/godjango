@@ -59,18 +59,23 @@ connections=1000 errors=0 p50_ms=81.63 p95_ms=107.27 p99_ms=121.31
 > 绝对数值不是纯建连开销——默认心跳间隔 50ms，客户端等首个心跳天然含 0..50ms；本机同时有多 agent 进程，
 > 跨机器可比性有限，以同机同负载重复跑为准。
 
-## 覆盖率（`go test -coverprofile=coverage.txt -covermode=atomic ./...`，复核修复+补测后）
+## 覆盖率（`go test -coverprofile=coverage.txt -covermode=atomic ./admin ./auth ./jobs ./migrations ./orm ./signals ./sse`，2026-12-19 追补至 100% 后）
 
 | 包 | 覆盖率 |
 |---|---:|
-| `godjango/admin` | 78.4% |
-| `godjango/auth` | 92.6% |
-| `godjango/jobs` | 73.2% |
-| `godjango/migrations` | 76.7% |
-| `godjango/orm` | 77.2% |
-| `godjango/signals` | 74.8% |
-| `godjango/sse` | 86.7% |
-| **核心 7 包合计** | **77.7%** |
+| `godjango/admin` | 100.0% |
+| `godjango/auth` | 100.0% |
+| `godjango/jobs` | 100.0% |
+| `godjango/migrations` | 100.0% |
+| `godjango/orm` | 100.0% |
+| `godjango/signals` | 100.0% |
+| `godjango/sse` | 100.0% |
+| **核心 7 包合计** | **100.0%** |
 
-> `cmd/demo`、`scripts/ssebench`、`testutil` 是入口/测试夹具，不计入有效覆盖率；核心 7 个库包均 ≥ 70%。
-> 注：本轮追补新增大量实现（TransactionCtx / auto_now 触发器 / PrefetchMany / outbox 回退），覆盖率略降但均 ≥ 73%。
+> 口径：核心 7 个库包的 Go **语句覆盖率**（`go tool cover -func` 的 total），不含 `cmd/demo`、`scripts/ssebench`、`testutil` 三个入口/夹具包。
+> 每个函数均 100.0%、无 0% 函数。补测过程中顺带修复/清理的生产代码均在对应提交说明里逐条记录：
+> - `auth`、`signals`、`admin`：随机数读取改用 `io.ReadFull(rand.Reader)`，使 GetRandom 失败可传播（Go 1.24+ 的 `crypto/rand.Read` 失败会 fatal，错误分支不可达也不可测）；
+> - `migrations`：修复删默认值 Down 迁移误用 `to.Default`（空串）生成非法 SQL 的 bug；删除 `json.MarshalIndent` 数学上不可达的错误分支；
+> - `orm`：`selectSQL` 一并返回投影列、`Values` 就地解析分组列、`allJoined` 入口先查 `q.err`（修复非 struct 模型 `SelectRelated().All()` 的 panic）、`scanRow` 复用 `scanDest`；
+> - `jobs`：`Queue` 增加可注入时钟以便确定性测 cron，定时入队失败处置抽出 `handleScheduleEnqueueErr`。
+> 覆盖率从 77.7% 提到 100% 的口径是「真实断言」：未删除/弱化任何既有断言，未用 build 标签或测试排除。
