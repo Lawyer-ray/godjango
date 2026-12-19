@@ -25,8 +25,8 @@ const listTemplate = `{{define "list"}}<!doctype html>
 {{range .Rows}}<tr>
 <td>{{.PK}}</td>
 {{range .Cells}}<td>{{.}}</td>{{end}}
-<td><a href="{{$.Base}}{{.PK}}/change/">编辑</a>
-<form method="post" action="{{$.Base}}{{.PK}}/delete/" style="display:inline"><button type="submit">删除</button></form></td>
+<td><a href="{{$.Base}}{{.PKURL}}/change/">编辑</a>
+<form method="post" action="{{$.Base}}{{.PKURL}}/delete/" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRFToken}}"><button type="submit">删除</button></form></td>
 </tr>{{end}}
 </tbody>
 </table>
@@ -40,6 +40,7 @@ const formTemplate = `{{define "form"}}<!doctype html>
 <h1>{{.Title}}</h1>
 {{if .Errors}}<ul class="errors">{{range .Errors}}<li>{{.}}</li>{{end}}</ul>{{end}}
 <form method="post" action="{{.Action}}">
+<input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 {{range .Fields}}<p><label>{{.Label}} {{if eq .InputType "checkbox"}}<input type="checkbox" name="{{.Name}}"{{if .Checked}} checked{{end}}>{{else if eq .InputType "textarea"}}<textarea name="{{.Name}}" rows="4" cols="40">{{.Value}}</textarea>{{else}}<input type="{{.InputType}}" name="{{.Name}}" value="{{.Value}}"{{if eq .InputType "number"}} step="any"{{end}}>{{end}}</label></p>
 {{end}}<p><button type="submit">保存</button> <a href="{{.Base}}">返回列表</a></p>
 </form>

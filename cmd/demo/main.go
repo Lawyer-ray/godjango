@@ -349,8 +349,14 @@ func main() {
 	ok("搜索 ?q=骆驼 → %d，命中=%v，未命中阿Q=%v",
 		resp.StatusCode, strings.Contains(searchPage, "骆驼祥子"), !strings.Contains(searchPage, "阿Q正传"))
 
+	// 从列表页拿 CSRF token（admin 表单强制 _csrf 校验）。
+	csrf := extractCSRF(page)
+	if csrf == "" {
+		fail("列表页未找到 _csrf 隐藏字段")
+	}
+
 	// 表单新建（POST /admin/<table>/new/）
-	form := url.Values{"title": {"新文章"}, "views": {"7"}, "author_id": {fmt.Sprint(a1.ID)}}
+	form := url.Values{"title": {"新文章"}, "views": {"7"}, "author_id": {fmt.Sprint(a1.ID)}, "_csrf": {csrf}}
 	cl2 := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err = cl2.PostForm(admSrv.URL+"/admin/gj_demo_posts/new/", form)
 	if err != nil {
@@ -364,18 +370,25 @@ func main() {
 		fail("找不到新建的文章: %v", err)
 	}
 	resp, err = cl2.PostForm(admSrv.URL+"/admin/gj_demo_posts/"+fmt.Sprint(created.ID)+"/change/",
-		url.Values{"title": {"新文章（已改）"}, "views": {"9"}, "author_id": {fmt.Sprint(a1.ID)}})
+		url.Values{"title": {"新文章（已改）"}, "views": {"9"}, "author_id": {fmt.Sprint(a1.ID)}, "_csrf": {csrf}})
 	if err != nil {
 		fail("admin 编辑失败: %v", err)
 	}
 	ok("POST change → %d（应 303）", resp.StatusCode)
 
 	// 删除
-	resp, err = cl2.PostForm(admSrv.URL+"/admin/gj_demo_posts/"+fmt.Sprint(created.ID)+"/delete/", url.Values{})
+	resp, err = cl2.PostForm(admSrv.URL+"/admin/gj_demo_posts/"+fmt.Sprint(created.ID)+"/delete/", url.Values{"_csrf": {csrf}})
 	if err != nil {
 		fail("admin 删除失败: %v", err)
 	}
 	ok("POST delete → %d（应 303），删除后总数=%d", resp.StatusCode, count[int64](ctx, db, "gj_demo_posts"))
+
+	// CSRF 缺失应被拒（403）
+	resp, err = cl2.PostForm(admSrv.URL+"/admin/gj_demo_posts/new/", url.Values{"title": {"无 token"}})
+	if err != nil {
+		fail("admin CSRF 探测失败: %v", err)
+	}
+	ok("POST new 不带 _csrf → %d（应 403）", resp.StatusCode)
 
 	// ───────────────────────── 7. jobs ─────────────────────────
 	section(7, "jobs（PG 任务队列：入队/唯一键/RunOnce）")
@@ -466,6 +479,21 @@ doneSSE:
 	}
 	ok("演示表已清理（godjango_test 恢复干净）")
 	fmt.Println("\n🎉 godjango 全栈演示完成：ORM → migrations → signals → auth → admin → jobs → SSE")
+}
+
+// extractCSRF 从页面 HTML 的 <input type="hidden" name="_csrf" value="..."> 里抽 token。
+func extractCSRF(page string) string {
+	const marker = `name="_csrf" value="`
+	i := strings.Index(page, marker)
+	if i < 0 {
+		return ""
+	}
+	rest := page[i+len(marker):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		return ""
+	}
+	return rest[:j]
 }
 
 func readAll(resp *http.Response) string {

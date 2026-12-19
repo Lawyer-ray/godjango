@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"strings"
 
@@ -28,8 +29,10 @@ type listParams struct {
 }
 
 // listRow 是列表页的一行：主键（用于生成编辑/删除链接）与各展示列文本。
+// PKURL 是 URL 转义后的主键（拼进 href/action 用，防主键含 `/`、`?`、`#` 时链接错拆）。
 type listRow struct {
 	PK    string
+	PKURL string
 	Cells []string
 }
 
@@ -168,7 +171,8 @@ func (a *ModelAdmin[T]) list(ctx context.Context, p listParams) (*listResult, er
 	rv := reflect.ValueOf(items)
 	for i := 0; i < rv.Len(); i++ {
 		item := rv.Index(i)
-		row := listRow{PK: formatDisplay(a.info.PK, item.FieldByName(a.info.PK.GoName))}
+		pkText := formatDisplay(a.info.PK, item.FieldByName(a.info.PK.GoName))
+		row := listRow{PK: pkText, PKURL: url.PathEscape(pkText)}
 		for _, f := range fields {
 			row.Cells = append(row.Cells, formatDisplay(f, item.FieldByName(f.GoName)))
 		}

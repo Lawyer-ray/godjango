@@ -12,8 +12,14 @@ package admin
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -52,11 +58,39 @@ type Site struct {
 	mu      sync.RWMutex
 	entries map[string]resource // 表名 → 类型擦除后的 ModelAdmin
 	order   []string            // 注册顺序，用于索引页
+	// csrfSecret 用于签发/校验表单 CSRF token（HMAC-SHA256，绑定表名）。
+	// NewSite 时随机生成；同一站点内所有表单共享该密钥。
+	csrfSecret []byte
 }
 
-// NewSite 创建一个后台站点。
+// NewSite 创建一个后台站点（同时生成随机 CSRF 密钥）。
 func NewSite(db *orm.DB) *Site {
-	return &Site{db: db, entries: map[string]resource{}}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		// crypto/rand 失败极罕见；退回时间无关的固定串会破坏 CSRF 语义，故直接 panic。
+		panic("admin: 无法生成 CSRF 密钥: " + err.Error())
+	}
+	return &Site{db: db, entries: map[string]resource{}, csrfSecret: secret}
+}
+
+// csrfToken 为表名签发 CSRF token（HMAC-SHA256(secret, table)）。
+func (s *Site) csrfToken(table string) string {
+	mac := hmac.New(sha256.New, s.csrfSecret)
+	mac.Write([]byte(table))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// verifyCSRF 校验请求表单里的 _csrf 与期望 token 是否一致（常量时间比较）。
+// 不一致时向响应写 403 并返回 false。
+func (s *Site) verifyCSRF(w http.ResponseWriter, r *http.Request, table string) bool {
+	_ = r.ParseForm()
+	token := r.PostForm.Get("_csrf")
+	want := s.csrfToken(table)
+	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(want)) != 1 {
+		http.Error(w, "CSRF 校验失败", http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 // Register 泛型注册模型 T（反射读 orm 元数据）并返回其 ModelAdmin 句柄；
@@ -142,7 +176,7 @@ func (s *Site) serveAdmin(w http.ResponseWriter, r *http.Request) {
 			methodNotAllowed(w, http.MethodPost)
 			return
 		}
-		s.serveDelete(w, r, res, base, parts[1])
+		s.serveDelete(w, r, table, res, base, parts[1])
 	default:
 		http.Error(w, "页面不存在", http.StatusNotFound)
 	}
@@ -177,15 +211,17 @@ type listPage struct {
 	SearchFields []string
 	PrevURL      string
 	NextURL      string
+	CSRFToken    string
 }
 
 // formPage 是新建/编辑表单模板的数据。
 type formPage struct {
-	Title  string
-	Action string
-	Base   string
-	Fields []formField
-	Errors []string
+	Title     string
+	Action    string
+	Base      string
+	Fields    []formField
+	Errors    []string
+	CSRFToken string
 }
 
 // indexPage 是索引页模板的数据。
@@ -228,12 +264,17 @@ func (s *Site) serveList(w http.ResponseWriter, r *http.Request, table string, r
 		if f == nil {
 			continue
 		}
-		value := query.Get(f.Column)
+		// 筛选参数用 f_ 前缀，避免与 q/page/sort 撞名互相覆盖；
+		// 同时兼容旧的裸列名请求（如 ?status=published）。
+		value := query.Get("f_" + f.Column)
+		if value == "" {
+			value = query.Get(f.Column)
+		}
 		if value == "" {
 			value = query.Get(f.GoName)
 		}
 		params.Filters[f.Column] = value
-		filters = append(filters, filterInput{Name: f.Column, Value: value})
+		filters = append(filters, filterInput{Name: "f_" + f.Column, Value: value})
 	}
 
 	result, err := res.list(ctx, params)
@@ -252,6 +293,7 @@ func (s *Site) serveList(w http.ResponseWriter, r *http.Request, table string, r
 		Table: table, Base: base, Columns: cols, Rows: result.Rows,
 		Total: result.Total, Page: result.Page, Pages: result.Pages, PerPage: result.PerPage,
 		Q: params.Q, Sort: params.Sort, Filters: filters, SearchFields: opts.SearchFields,
+		CSRFToken: s.csrfToken(table),
 	}
 	if result.Page > 1 {
 		page.PrevURL = buildListURL(base, params, result.Page-1)
@@ -273,7 +315,7 @@ func buildListURL(base string, params listParams, page int) string {
 	}
 	for k, v := range params.Filters {
 		if v != "" {
-			vs.Set(k, v)
+			vs.Set("f_"+k, v)
 		}
 	}
 	if page > 1 {
@@ -302,12 +344,13 @@ func (s *Site) serveForm(w http.ResponseWriter, r *http.Request, table string, r
 	action := base + "new/"
 	if forUpdate {
 		title = "编辑 " + table + " #" + pk
-		action = base + pk + "/change/"
+		action = base + url.PathEscape(pk) + "/change/"
 	}
 	renderPage(w, status, "form", formPage{
 		Title: title, Action: action, Base: base,
-		Fields: buildFormFields(res.meta(), values, forUpdate),
-		Errors: errs,
+		Fields:    buildFormFields(res.meta(), values, forUpdate),
+		Errors:    errs,
+		CSRFToken: s.csrfToken(table),
 	})
 }
 
@@ -325,7 +368,10 @@ func formValues(r *http.Request) map[string]string {
 // serveCreate 处理新建表单提交：成功 303 跳到新记录的编辑页，校验失败 400 回显。
 func (s *Site) serveCreate(w http.ResponseWriter, r *http.Request, table string, res resource, base string) {
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "表单解析失败: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, "表单解析失败", http.StatusBadRequest)
+		return
+	}
+	if !s.verifyCSRF(w, r, table) {
 		return
 	}
 	vals := formValues(r)
@@ -340,7 +386,10 @@ func (s *Site) serveCreate(w http.ResponseWriter, r *http.Request, table string,
 // serveUpdate 处理编辑表单提交：成功 303 跳回列表，校验失败 400 回显。
 func (s *Site) serveUpdate(w http.ResponseWriter, r *http.Request, table string, res resource, base, pk string) {
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "表单解析失败: "+err.Error(), http.StatusBadRequest)
+		http.Error(w, "表单解析失败", http.StatusBadRequest)
+		return
+	}
+	if !s.verifyCSRF(w, r, table) {
 		return
 	}
 	if err := res.update(r.Context(), pk, formValues(r)); err != nil {
@@ -351,7 +400,14 @@ func (s *Site) serveUpdate(w http.ResponseWriter, r *http.Request, table string,
 }
 
 // serveDelete 处理删除提交：成功 303 跳回列表，主键不存在 404。
-func (s *Site) serveDelete(w http.ResponseWriter, r *http.Request, res resource, base, pk string) {
+func (s *Site) serveDelete(w http.ResponseWriter, r *http.Request, table string, res resource, base, pk string) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "表单解析失败", http.StatusBadRequest)
+		return
+	}
+	if !s.verifyCSRF(w, r, table) {
+		return
+	}
 	if err := res.delete(r.Context(), pk); err != nil {
 		s.handleError(w, r, res, base, pk, err)
 		return
@@ -376,7 +432,9 @@ func (s *Site) handleError(w http.ResponseWriter, r *http.Request, res resource,
 		http.Error(w, "记录不存在", http.StatusNotFound)
 		return
 	}
-	http.Error(w, "服务器内部错误: "+err.Error(), http.StatusInternalServerError)
+	// 内部错误不把原文回显给客户端（可能含 SQL/列名等库内部信息），只写日志。
+	log.Printf("admin: %s %s 内部错误: %v", r.Method, r.URL.Path, err)
+	http.Error(w, "服务器内部错误", http.StatusInternalServerError)
 }
 
 // methodNotAllowed 返回 405 并声明允许的方法。

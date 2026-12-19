@@ -108,8 +108,39 @@ func doGet(t *testing.T, srv *httptest.Server, path string) (*http.Response, str
 	return resp, string(b)
 }
 
-// doPostForm 以表单方式发起 POST 请求。
+// csrfFor 取表对应的 CSRF token：GET 新建表单页，从隐藏字段里抽出。
+func csrfFor(t *testing.T, srv *httptest.Server, table string) string {
+	t.Helper()
+	_, body := doGet(t, srv, "/admin/"+table+"/new/")
+	const marker = `name="_csrf" value="`
+	i := strings.Index(body, marker)
+	if i < 0 {
+		t.Fatalf("表单页缺少 _csrf 隐藏字段:\n%s", body)
+	}
+	rest := body[i+len(marker):]
+	j := strings.IndexByte(rest, '"')
+	if j < 0 {
+		t.Fatalf("表单页 _csrf 字段格式异常:\n%s", body)
+	}
+	return rest[:j]
+}
+
+// doPostForm 以表单方式发起 POST 请求；未带 _csrf 时自动从表单页取 token 补上
+// （测试大部分场景不关心 CSRF；专门测 403 时请用 doPostFormRaw）。
 func doPostForm(t *testing.T, srv *httptest.Server, path string, form url.Values) (*http.Response, string) {
+	t.Helper()
+	if _, ok := form["_csrf"]; !ok {
+		// path 形如 /admin/<table>/...，取 table 段。
+		segs := strings.Split(strings.Trim(path, "/"), "/")
+		if len(segs) >= 2 {
+			form.Set("_csrf", csrfFor(t, srv, segs[1]))
+		}
+	}
+	return doPostFormRaw(t, srv, path, form)
+}
+
+// doPostFormRaw 原样 POST（不自动补 _csrf），用于 CSRF 失败用例。
+func doPostFormRaw(t *testing.T, srv *httptest.Server, path string, form url.Values) (*http.Response, string) {
 	t.Helper()
 	resp, err := client().PostForm(srv.URL+path, form)
 	if err != nil {
