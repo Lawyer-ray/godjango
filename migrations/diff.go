@@ -220,9 +220,10 @@ func diffColumn(tblName string, from, to Column) []Op {
 		fd, td := normalizeDefault(from.Default), normalizeDefault(to.Default)
 		if fd != td {
 			if td == "" {
+				// 回退必须恢复旧默认值（to.Default 在这个分支里是空的，写出来会是非法 SQL）。
 				ops = append(ops, Op{
 					Up:   fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT", qt, qc),
-					Down: fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", qt, qc, to.Default),
+					Down: fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", qt, qc, from.Default),
 				})
 			} else {
 				ops = append(ops, Op{

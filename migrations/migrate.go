@@ -51,10 +51,8 @@ func WriteMigration(dir, name string, ops []Op) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, fmt.Sprintf("%04d_%s.json", seq, name))
-	data, err := json.MarshalIndent(MigrationFile{Name: name, Ops: ops}, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("migrations: 序列化迁移 %s 失败: %w", name, err)
-	}
+	// MigrationFile 只有字符串字段，JSON 序列化不会失败（没有不可编码的类型，也不可能循环）。
+	data, _ := json.MarshalIndent(MigrationFile{Name: name, Ops: ops}, "", "  ")
 	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
 		return "", fmt.Errorf("migrations: 写入迁移文件 %s 失败: %w", path, err)
 	}
