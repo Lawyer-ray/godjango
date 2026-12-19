@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -169,7 +170,9 @@ func (m *Manager) RequirePermission(perm string, next http.Handler) http.Handler
 // generateToken 生成会话令牌：32 字节随机数据的 RawURL 编码。
 func generateToken() (string, error) {
 	buf := make([]byte, tokenBytes)
-	if _, err := rand.Read(buf); err != nil {
+	// 用 io.ReadFull(rand.Reader) 而不是 crypto/rand.Read：后者在 Go 1.24+ 里读取
+	// 失败会直接 fatal，错误分支不可达也不可测；io.ReadFull 保留可传播的错误。
+	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
 		return "", fmt.Errorf("auth: 生成会话令牌失败: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
