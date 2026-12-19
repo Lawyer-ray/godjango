@@ -59,17 +59,18 @@ connections=1000 errors=0 p50_ms=81.63 p95_ms=107.27 p99_ms=121.31
 > 绝对数值不是纯建连开销——默认心跳间隔 50ms，客户端等首个心跳天然含 0..50ms；本机同时有多 agent 进程，
 > 跨机器可比性有限，以同机同负载重复跑为准。
 
-## 覆盖率（`go test -coverprofile=coverage.txt -covermode=atomic ./...`，复核修复后）
+## 覆盖率（`go test -coverprofile=coverage.txt -covermode=atomic ./...`，复核修复+补测后）
 
 | 包 | 覆盖率 |
 |---|---:|
-| `godjango/admin` | 77.8% |
-| `godjango/auth` | 91.0% |
-| `godjango/jobs` | 74.2% |
-| `godjango/migrations` | 80.8% |
-| `godjango/orm` | 72.2% |
-| `godjango/signals` | 94.9% |
+| `godjango/admin` | 76.8% |
+| `godjango/auth` | 92.6% |
+| `godjango/jobs` | 73.2% |
+| `godjango/migrations` | 82.6% |
+| `godjango/orm` | 74.8% |
+| `godjango/signals` | 87.2% |
 | `godjango/sse` | 86.7% |
-| **核心 7 包合计** | **76.9%** |
+| **核心 7 包合计** | **78.0%** |
 
 > `cmd/demo`、`scripts/ssebench`、`testutil` 是入口/测试夹具，不计入有效覆盖率；核心 7 个库包均 ≥ 70%。
+> 注：signals 覆盖率从 94.9% 降到 87.2% 是补了 `EmitPreSave/EmitPreDelete/EmitPostDelete` 三个新导出函数（仅 demo 调用）所致。
