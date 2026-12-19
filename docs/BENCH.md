@@ -63,14 +63,14 @@ connections=1000 errors=0 p50_ms=81.63 p95_ms=107.27 p99_ms=121.31
 
 | 包 | 覆盖率 |
 |---|---:|
-| `godjango/admin` | 79.1% |
+| `godjango/admin` | 78.4% |
 | `godjango/auth` | 92.6% |
 | `godjango/jobs` | 73.2% |
-| `godjango/migrations` | 82.6% |
-| `godjango/orm` | 74.8% |
-| `godjango/signals` | 87.2% |
+| `godjango/migrations` | 76.7% |
+| `godjango/orm` | 77.2% |
+| `godjango/signals` | 74.8% |
 | `godjango/sse` | 86.7% |
-| **核心 7 包合计** | **78.4%** |
+| **核心 7 包合计** | **77.7%** |
 
 > `cmd/demo`、`scripts/ssebench`、`testutil` 是入口/测试夹具，不计入有效覆盖率；核心 7 个库包均 ≥ 70%。
-> 注：signals 覆盖率从 94.9% 降到 87.2% 是补了 `EmitPreSave/EmitPreDelete/EmitPostDelete` 三个新导出函数（仅 demo 调用）所致。
+> 注：本轮追补新增大量实现（TransactionCtx / auto_now 触发器 / PrefetchMany / outbox 回退），覆盖率略降但均 ≥ 73%。

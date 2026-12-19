@@ -35,7 +35,7 @@ SSE（Broker + 标准 Handler + 读流首帧），最后自动清理演示表。
 ## 目前实测数据（2026-12-19 复核修复后，详见 docs/BENCH.md）
 
 - `go test -race -count=1 ./...`：7 个测试包全绿
-- 核心 7 包覆盖率合计 **78.4%**（admin 79.1% / auth 92.6% / jobs 73.2% / migrations 82.6% / orm 74.8% / signals 87.2% / sse 86.7%，均 ≥ 70%）
+- 核心 7 包覆盖率合计 **77.7%**（admin 78.4% / auth 92.6% / jobs 73.2% / migrations 76.7% / orm 77.2% / signals 74.8% / sse 86.7%，均 ≥ 70%）
 - SSE `go run ./scripts/ssebench -n 1000`：`connections=1000 errors=0 p50_ms=126.38 p95_ms=178.10 p99_ms=184.45`
   （`-publish` 模式：p50 81.63 / p95 107.27 / p99 121.31）
 - 基准与覆盖率明细见 `docs/BENCH.md`；架构与设计决策见 `docs/DESIGN.md`
