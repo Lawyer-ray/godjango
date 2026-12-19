@@ -13,14 +13,18 @@ import (
 // DB 是 godjango 的数据库句柄：持有连接池 + 模型注册表。
 // 与 Django 的 connection/connections 对应。
 //
+// 读写分离：Pool 是主（写）池，ReadPool 可选——非空时只读查询（QuerySet 的
+// All/Count/Exists/Get/Values/Aggregate 等）走 ReadPool，写操作与事务始终走 Pool。
+//
 // 注册表用 RWMutex 保护：NewQuerySet/Create 等每次调用都会 Register，
 // 并发查询（例如 httptest 多请求）会并发进入，无锁会触发 data race。
 type DB struct {
-	Pool    *pgxpool.Pool
-	DSN     string
-	mu      sync.RWMutex
-	models  []*Meta
-	byTable map[string]*Meta
+	Pool     *pgxpool.Pool // 主（写）池；事务也用它
+	ReadPool *pgxpool.Pool // 可选读池；非空时只读查询走它
+	DSN      string
+	mu       sync.RWMutex
+	models   []*Meta
+	byTable  map[string]*Meta
 }
 
 // Open 建立连接池并 ping 一次。
@@ -36,8 +40,47 @@ func Open(ctx context.Context, dsn string) (*DB, error) {
 	return &DB{Pool: pool, DSN: dsn, byTable: map[string]*Meta{}}, nil
 }
 
-// Close 关闭连接池。
-func (db *DB) Close() { db.Pool.Close() }
+// OpenReadWrite 建立读写分离的连接池：写池 + 可选读池（readDSN 为空表示不分离）。
+// 只读查询走读池；写、DDL 与 Transaction 永远走写池（读写分离不保证事务内一致性，
+// 需要读你写的结果时请在事务里用 WithExec(tx)）。
+// readDSN 非空就建独立读池（即使与 writeDSN 相同也分开建池，方便读写分别调池大小）。
+func OpenReadWrite(ctx context.Context, writeDSN, readDSN string) (*DB, error) {
+	db, err := Open(ctx, writeDSN)
+	if err != nil {
+		return nil, err
+	}
+	if readDSN == "" {
+		return db, nil
+	}
+	readPool, err := pgxpool.New(ctx, readDSN)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("orm: 创建读池失败: %w", err)
+	}
+	if err := readPool.Ping(ctx); err != nil {
+		readPool.Close()
+		db.Close()
+		return nil, fmt.Errorf("orm: 读池 ping 失败: %w", err)
+	}
+	db.ReadPool = readPool
+	return db, nil
+}
+
+// Close 关闭连接池（包括读池）。
+func (db *DB) Close() {
+	if db.ReadPool != nil {
+		db.ReadPool.Close()
+	}
+	db.Pool.Close()
+}
+
+// reader 返回只读查询应使用的池：有读池用读池，否则用主池。
+func (db *DB) reader() *pgxpool.Pool {
+	if db.ReadPool != nil {
+		return db.ReadPool
+	}
+	return db.Pool
+}
 
 // Register 注册一个模型的元数据（供迁移与 Admin 等使用）。
 func (db *DB) Register(m *Meta) {

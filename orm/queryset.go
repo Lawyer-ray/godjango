@@ -239,7 +239,16 @@ func (q *QuerySet[T]) selectSQL() (string, []any, error) {
 	return b.String(), args, nil
 }
 
+// execer 返回只读查询应使用的 Execer：事务绑定优先，其次读池（若有），否则主池。
 func (q *QuerySet[T]) execer() Execer {
+	if q.exec != nil {
+		return q.exec
+	}
+	return q.db.reader()
+}
+
+// writeExecer 返回写操作（Update）应使用的 Execer：事务绑定优先，否则主池。
+func (q *QuerySet[T]) writeExecer() Execer {
 	if q.exec != nil {
 		return q.exec
 	}
