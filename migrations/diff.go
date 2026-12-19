@@ -72,11 +72,31 @@ func diffTable(from, to Table) []Op {
 	return ops
 }
 
-// diffColumn 比较同一列，按 类型 → NOT NULL → UNIQUE 的顺序输出单条语句的 Op。
+// diffColumn 比较同一列，按 主键 → 类型 → NOT NULL → UNIQUE → 默认值 的顺序输出 Op。
+//
+// Auto（serial/bigserial 自增位）目前不单独比较：模型快照的 Auto 位对应 bigserial 类型，
+// DB 快照里是 bigint + nextval 默认值，两边靠 canonicalType 折叠为同一类型，
+// 改 Auto 位（serial↔bigint 切换）属于 DESIGN §9 记录的已知缺口。
 func diffColumn(tblName string, from, to Column) []Op {
 	ops := []Op{}
 	qt := orm.QuoteIdent(tblName)
 	qc := orm.QuoteIdent(to.Name)
+
+	// 主键变更：PG 默认约束名 <table>_pkey（与建表时的 PRIMARY KEY 命名一致）。
+	if from.PK != to.PK {
+		pkName := orm.QuoteIdent(tblName + "_pkey")
+		if to.PK {
+			ops = append(ops, Op{
+				Up:   fmt.Sprintf("ALTER TABLE %s ADD PRIMARY KEY (%s)", qt, qc),
+				Down: fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", qt, pkName),
+			})
+		} else {
+			ops = append(ops, Op{
+				Up:   fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT %s", qt, pkName),
+				Down: fmt.Sprintf("ALTER TABLE %s ADD PRIMARY KEY (%s)", qt, qc),
+			})
+		}
+	}
 
 	if canonicalType(from.Type) != canonicalType(to.Type) {
 		ops = append(ops, Op{
@@ -111,7 +131,38 @@ func diffColumn(tblName string, from, to Column) []Op {
 			})
 		}
 	}
+	// 默认值变更：自增列（Auto）的 DEFAULT 是序列 nextval，由序列管理，不参与比较。
+	if !from.Auto && !to.Auto {
+		fd, td := normalizeDefault(from.Default), normalizeDefault(to.Default)
+		if fd != td {
+			if td == "" {
+				ops = append(ops, Op{
+					Up:   fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT", qt, qc),
+					Down: fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", qt, qc, to.Default),
+				})
+			} else {
+				ops = append(ops, Op{
+					Up:   fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", qt, qc, to.Default),
+					Down: fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT", qt, qc),
+				})
+			}
+		}
+	}
 	return ops
+}
+
+// normalizeDefault 把默认值文本归一化以便比较：
+// PG 的 information_schema 把 `DEFAULT 0` 读成 "0"、`DEFAULT 'draft'` 读成 "'draft'::text"，
+// 而模型快照里写的是 "draft"；两边归一化后才能判大小。
+func normalizeDefault(d string) string {
+	s := strings.TrimSpace(d)
+	if i := strings.Index(s, "::"); i >= 0 {
+		s = strings.TrimSpace(s[:i]) // 去掉 ::text 这类类型转换
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		s = s[1 : len(s)-1]
+	}
+	return s
 }
 
 // createTableSQL 生成建表语句：主键列在前，其余按列名升序。
