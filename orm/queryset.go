@@ -201,23 +201,23 @@ func (q *QuerySet[T]) orderClause() (string, error) {
 	return " ORDER BY " + strings.Join(parts, ", "), nil
 }
 
-// selectSQL 拼出完整 SELECT 语句与参数。
-func (q *QuerySet[T]) selectSQL() (string, []any, error) {
+// selectSQL 拼出完整 SELECT 语句、参数与本次实际投影的列。
+func (q *QuerySet[T]) selectSQL() (string, []any, []*Field, error) {
 	if q.err != nil {
-		return "", nil, q.err
+		return "", nil, nil, q.err
 	}
 	var args []any
 	where, err := q.whereClause(&args)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	order, err := q.orderClause()
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	fields, err := q.selectedFields()
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	colSQL := make([]string, len(fields))
 	for i, f := range fields {
@@ -236,7 +236,7 @@ func (q *QuerySet[T]) selectSQL() (string, []any, error) {
 	if q.forUpd {
 		b.WriteString(" FOR UPDATE")
 	}
-	return b.String(), args, nil
+	return b.String(), args, fields, nil
 }
 
 // execer 返回只读查询应使用的 Execer：显式绑定（WithExec）> ctx 里的事务 > 读池 > 主池。
@@ -260,7 +260,7 @@ func (q *QuerySet[T]) All(ctx context.Context) ([]T, error) {
 	if len(q.related) > 0 {
 		return q.allJoined(ctx)
 	}
-	sql, args, err := q.selectSQL()
+	sql, args, fields, err := q.selectSQL()
 	if err != nil {
 		return nil, err
 	}
@@ -269,10 +269,6 @@ func (q *QuerySet[T]) All(ctx context.Context) ([]T, error) {
 		return nil, fmt.Errorf("orm: 查询失败: %w", err)
 	}
 	defer rows.Close()
-	fields, err := q.selectedFields()
-	if err != nil {
-		return nil, err
-	}
 	if len(fields) == len(q.meta.Fields) {
 		return scanRows[T](rows, q.meta)
 	}
@@ -281,6 +277,9 @@ func (q *QuerySet[T]) All(ctx context.Context) ([]T, error) {
 
 // allJoined 执行带关联 JOIN 的查询并回填关联字段。
 func (q *QuerySet[T]) allJoined(ctx context.Context) ([]T, error) {
+	if q.err != nil {
+		return nil, q.err
+	}
 	rels, err := q.resolveRelations()
 	if err != nil {
 		return nil, err

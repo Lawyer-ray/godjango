@@ -88,10 +88,8 @@ func (q *QuerySet[T]) resolveRelations() ([]joinedRel, error) {
 }
 
 // joinedSelectSQL 生成带 JOIN 的 SELECT 语句。
+// 模型的 q.err 已由 allJoined 先行检查，这里不再重复。
 func (q *QuerySet[T]) joinedSelectSQL(rels []joinedRel) (string, []any, error) {
-	if q.err != nil {
-		return "", nil, q.err
-	}
 	var args []any
 	where, err := q.whereClause(&args)
 	if err != nil {
@@ -245,6 +243,9 @@ func (q *QuerySet[T]) Values(ctx context.Context) ([]map[string]any, error) {
 	}
 	cols := make([]string, 0, len(q.meta.Fields)+len(q.annots))
 	names := make([]string, 0, len(q.meta.Fields)+len(q.annots))
+	// groupCols 是 GROUP BY 用到的列（带表别名）；显式 GroupBy 时就地解析一次，
+	// 避免下游再查一遍元数据。
+	var groupCols []string
 	if len(q.groupBy) > 0 {
 		// 显式分组：Django 语义下只投影分组列，不选全部模型列。
 		for _, g := range q.groupBy {
@@ -254,6 +255,7 @@ func (q *QuerySet[T]) Values(ctx context.Context) ([]map[string]any, error) {
 			}
 			cols = append(cols, aliasCol("t", f.Column))
 			names = append(names, f.Column)
+			groupCols = append(groupCols, aliasCol("t", f.Column))
 		}
 	} else {
 		for _, f := range q.meta.Fields {
@@ -269,20 +271,11 @@ func (q *QuerySet[T]) Values(ctx context.Context) ([]map[string]any, error) {
 	fmt.Fprintf(&b, "SELECT %s FROM %s AS %s", strings.Join(cols, ", "), quoteIdent(q.meta.Table), quoteIdent("t"))
 	b.WriteString(where)
 	if len(q.annots) > 0 || len(q.groupBy) > 0 {
-		gb := q.groupBy
-		if len(gb) == 0 && q.meta.PK != nil {
-			gb = []string{q.meta.PK.Column} // 自动按主键分组（Django annotate 语义）
+		if len(groupCols) == 0 && q.meta.PK != nil {
+			groupCols = []string{aliasCol("t", q.meta.PK.Column)} // 自动按主键分组（Django annotate 语义）
 		}
-		parts := make([]string, 0, len(gb))
-		for _, g := range gb {
-			f := q.meta.LookupField(g)
-			if f == nil {
-				return nil, fmt.Errorf("orm: GroupBy 字段 %q 不存在", g)
-			}
-			parts = append(parts, aliasCol("t", f.Column))
-		}
-		if len(parts) > 0 {
-			b.WriteString(" GROUP BY " + strings.Join(parts, ", "))
+		if len(groupCols) > 0 {
+			b.WriteString(" GROUP BY " + strings.Join(groupCols, ", "))
 		}
 	}
 	b.WriteString(order)
