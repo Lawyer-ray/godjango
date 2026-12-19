@@ -434,3 +434,52 @@ func TestCloseWithoutConnOrPool(t *testing.T) {
 		t.Fatalf("空 transport Close 应返回 nil, 得到 %v", err)
 	}
 }
+
+// TestListenHandlesMessageWithoutPayload 覆盖 Listen 收到没有 p 字段的远端消息时
+// 跳过 JSON 解码、把 nil payload 发给本地 Bus（len(msg.Payload) > 0 的 false 分支）。
+func TestListenHandlesMessageWithoutPayload(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	tr, err := NewPGTransport(ctx, covDSN(), "gj_cov_listen_nopayload")
+	if err != nil {
+		t.Fatalf("NewPGTransport 失败: %v", err)
+	}
+	defer tr.Close(ctx)
+
+	bus := New()
+	got := make(chan any, 1)
+	sawNil := make(chan bool, 1)
+	bus.Connect("nopayload", func(p any) {
+		sawNil <- p == nil
+		got <- p
+	})
+
+	lctx, lcancel := context.WithCancel(ctx)
+	defer lcancel()
+	listenDone := make(chan error, 1)
+	go func() { listenDone <- tr.Listen(lctx, bus) }()
+
+	noPayload := `{"o":"other","e":"nopayload"}`
+	if _, err := tr.pool.Exec(ctx, "SELECT pg_notify($1,$2)", tr.channel, noPayload); err != nil {
+		t.Fatalf("发测试通知失败: %v", err)
+	}
+
+	select {
+	case isNil := <-sawNil:
+		if !isNil {
+			t.Errorf("无 payload 的消息应把 nil 传给订阅者")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("未收到 nopayload 事件")
+	}
+
+	lcancel()
+	select {
+	case err := <-listenDone:
+		if err != nil {
+			t.Fatalf("ctx 取消后 Listen 应返回 nil, 得到 %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Listen 未退出")
+	}
+}
