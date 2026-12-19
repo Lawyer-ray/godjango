@@ -133,6 +133,20 @@ func SnapshotFromDB(ctx context.Context, e orm.Execer) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	// CREATE UNIQUE INDEX 建的唯一索引不会出现在 table_constraints 里（jobs 就是这么建的），
+	// 必须单独从 pg_indexes 读，否则会把已存在的唯一约束误判成缺失。
+	indexUniqueCols, err := uniqueIndexColumns(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	for tblName, cols := range indexUniqueCols {
+		if uniqueCols[tblName] == nil {
+			uniqueCols[tblName] = map[string]bool{}
+		}
+		for col := range cols {
+			uniqueCols[tblName][col] = true
+		}
+	}
 
 	for tblName, cols := range pkCols {
 		tbl, ok := snap.Tables[tblName]
@@ -166,6 +180,45 @@ func SnapshotFromDB(ctx context.Context, e orm.Execer) (*Snapshot, error) {
 		snap.Tables[tblName] = tbl
 	}
 	return snap, nil
+}
+
+// uniqueIndexColumns 读「单列全表唯一索引」覆盖的列（含 CREATE UNIQUE INDEX 建的）。
+//
+// 判定条件：indisunique 且非主键索引、单列（array_length(indkey)=1）、非部分索引
+// （indpred IS NULL，部分唯一索引只对子集生效，不等价于全表 UNIQUE 约束）。
+// 主键自带的唯一索引必须排除：主键快照已由 PK 字段表达，否则会把 id 误标成 Unique。
+func uniqueIndexColumns(ctx context.Context, e orm.Execer) (map[string]map[string]bool, error) {
+	rows, err := e.Query(ctx, `
+		SELECT c.relname, a.attname
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+		WHERE i.indisunique AND NOT i.indisprimary
+		  AND i.indpred IS NULL
+		  AND array_length(i.indkey, 1) = 1
+		  AND n.nspname = current_schema()
+		  AND c.relname <> $1`, MigrationsTable)
+	if err != nil {
+		return nil, fmt.Errorf("migrations: 读取唯一索引失败: %w", err)
+	}
+	defer rows.Close()
+
+	out := map[string]map[string]bool{}
+	for rows.Next() {
+		var tblName, colName string
+		if err := rows.Scan(&tblName, &colName); err != nil {
+			return nil, fmt.Errorf("migrations: 扫描唯一索引失败: %w", err)
+		}
+		if out[tblName] == nil {
+			out[tblName] = map[string]bool{}
+		}
+		out[tblName][colName] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("migrations: 读取唯一索引失败: %w", err)
+	}
+	return out, nil
 }
 
 // constraintColumns 读取某类表约束（PRIMARY KEY / UNIQUE）覆盖的列：表名 -> 列名集合。
