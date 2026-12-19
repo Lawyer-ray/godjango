@@ -87,7 +87,7 @@ func TestListFilterSuffixOperators(t *testing.T) {
 		{"ne", "?f_views__ne=20", []string{"Alpha", "Gamma"}, []string{"Beta"}},
 		{"contains 大小写不敏感", "?f_title__contains=ALPH", []string{"Alpha"}, []string{"Beta", "Gamma"}},
 		{"in 字符串", "?f_title__in=Alpha,Gamma", []string{"Alpha", "Gamma"}, []string{"Beta"}},
-		{"in 数字", "?f_views__in=10, 30", []string{"Alpha", "Gamma"}, []string{"Beta"}},
+		{"in 数字", "?f_views__in=10,%2030", []string{"Alpha", "Gamma"}, []string{"Beta"}},
 		{"isnull true", "?f_note__isnull=true", []string{"Beta"}, []string{"Alpha", "Gamma"}},
 		{"isnull false", "?f_note__isnull=false", []string{"Alpha", "Gamma"}, []string{"Beta"}},
 		{"in 空片段忽略", "?f_views__in=,", []string{"Alpha", "Beta", "Gamma"}, nil},

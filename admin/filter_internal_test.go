@@ -17,10 +17,11 @@ func (filterJSONModel) TableName() string { return "gj_admin_filter_json" }
 
 // TestApplyFilterJSONContainsAndUnknownOp 覆盖 JSON 列 contains 放行与未知 filterOp 报错。
 func TestApplyFilterJSONContainsAndUnknownOp(t *testing.T) {
-	site := NewSite(nil)
+	db := setupCovTable(t)
+	site := NewSite(db)
 	ma := Register[filterJSONModel](site, Options{ListFilter: []string{"meta"}})
 	f := ma.info.LookupField("meta")
-	qs := orm.NewQuerySet[filterJSONModel](nil)
+	qs := orm.NewQuerySet[filterJSONModel](db)
 
 	next, err := ma.applyFilter(qs, f, filterOpContains, "foo")
 	if err != nil || next == nil {
